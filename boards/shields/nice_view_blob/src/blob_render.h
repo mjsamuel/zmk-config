@@ -49,5 +49,30 @@ struct blob_view {
 /* Draws the parts that stay put: battery, connection and layer name. */
 void blob_draw_status(const struct blob_view *view, blob_picture picture);
 
-/* Draws the blobs over a copy of the status picture. */
-void blob_draw_frame(const struct blob_view *view, const blob_picture status, blob_picture picture);
+/* How many frames are worked out together. A power of two, up to 4. */
+#define BLOB_AHEAD 4
+
+/* The blobs, with a few frames worked out ahead of time. All zero to start with. */
+struct blob_film {
+    blob_picture frames[BLOB_AHEAD + 1]; /* The first is the end of the stretch before. */
+    uint8_t changes[BLOB_W]; /* Bit i: the column differs between frames i - 1 and i. */
+    uint32_t time_ms;        /* Of the first frame. */
+    uint32_t step_ms;
+    int16_t floor;
+    enum blob_link link;
+    uint8_t at; /* The frame to show. */
+    bool ready;
+};
+
+/*
+ * Moves the film on to the view's time. Cheap if that is one step after the last call and nothing
+ * else about the blobs has changed. Otherwise it starts again from there, and returns false.
+ */
+bool blob_advance(const struct blob_view *view, uint32_t step_ms, struct blob_film *film);
+
+/* Whether the last step changed a column. */
+bool blob_column_changed(const struct blob_view *view, const struct blob_film *film, int x);
+
+/* Reads one column of the frame to show, without the status. */
+void blob_read_column(const struct blob_view *view, const struct blob_film *film, int x,
+                      uint32_t *column);

@@ -305,55 +305,161 @@ static void add_bits(uint32_t *column, uint32_t bits, int position) {
     }
 }
 
-static void draw_blobs(const struct blob_view *view, blob_picture picture) {
+/* The balls at one moment, and the part of the picture that has to be worked out from them. */
+struct scene {
     struct placed_ball placed[MAX_PLACED];
-    const bool four_way = view->symmetry == BLOB_SYMMETRY_FOUR_WAY;
-    const size_t count = four_way ? place_four_way(view, placed) : place_free(view, placed);
-    const int columns = four_way ? BLOB_W / 2 : BLOB_W;
-    const int last_row =
-        four_way ? (BLOB_TOP + view->floor) / 2 : MIN_OF(view->floor + 2, BLOB_H - 1);
-    const int rows = last_row - FIRST_ROW + 1;
+    size_t count;
+    int rows;
+};
 
-    for (int x = 0; x < columns; x++) {
-        uint32_t lit[BLOB_COLUMN_WORDS];
-        uint32_t column[BLOB_COLUMN_WORDS];
-        find_lit_rows(placed, count, blob_level, x, rows, lit);
+static int worked_out_columns(const struct blob_view *view) {
+    return view->symmetry == BLOB_SYMMETRY_FOUR_WAY ? BLOB_W / 2 : BLOB_W;
+}
 
-        if (view->style == BLOB_STYLE_HALO) {
-            /* A checkerboard close to the blobs, and every fourth pixel further out. */
-            const uint32_t even_rows = 0x55555555;
-            uint32_t halo[BLOB_COLUMN_WORDS];
+static void set_scene(const struct blob_view *view, uint32_t time_ms, struct scene *scene) {
+    struct blob_view then = *view;
 
-            find_lit_rows(placed, count, halo_dense, x, rows, halo);
+    then.time_ms = time_ms;
+    if (view->symmetry == BLOB_SYMMETRY_FOUR_WAY) {
+        scene->count = place_four_way(&then, scene->placed);
+        scene->rows = (BLOB_TOP + view->floor) / 2 - FIRST_ROW + 1;
+    } else {
+        scene->count = place_free(&then, scene->placed);
+        scene->rows = MIN_OF(view->floor + 2, BLOB_H - 1) - FIRST_ROW + 1;
+    }
+}
+
+static void draw_column(const struct blob_view *view, const struct scene *scene, int x,
+                        uint32_t *column) {
+    uint32_t lit[BLOB_COLUMN_WORDS];
+    find_lit_rows(scene->placed, scene->count, blob_level, x, scene->rows, lit);
+
+    if (view->style == BLOB_STYLE_HALO) {
+        /* A checkerboard close to the blobs, and every fourth pixel further out. */
+        const uint32_t even_rows = 0x55555555;
+        uint32_t halo[BLOB_COLUMN_WORDS];
+
+        find_lit_rows(scene->placed, scene->count, halo_dense, x, scene->rows, halo);
+        for (int w = 0; w < BLOB_COLUMN_WORDS; w++) {
+            lit[w] |= halo[w] & (x % 2 ? ~even_rows : even_rows);
+        }
+        if (x % 2 == 0) {
+            find_lit_rows(scene->placed, scene->count, halo_sparse, x, scene->rows, halo);
             for (int w = 0; w < BLOB_COLUMN_WORDS; w++) {
-                lit[w] |= halo[w] & (x % 2 ? ~even_rows : even_rows);
-            }
-            if (x % 2 == 0) {
-                find_lit_rows(placed, count, halo_sparse, x, rows, halo);
-                for (int w = 0; w < BLOB_COLUMN_WORDS; w++) {
-                    lit[w] |= halo[w] & even_rows;
-                }
-            }
-        }
-
-        for (int w = 0; w < BLOB_COLUMN_WORDS; w++) {
-            column[w] = 0;
-        }
-        for (int w = 0; w * 32 < rows; w++) {
-            add_bits(column, reverse_bits(lit[w]), BLOB_H - 32 - FIRST_ROW - w * 32);
-            if (four_way) {
-                /* The panel reads upwards, so the reflection is the one that keeps its order. */
-                add_bits(column, lit[w],
-                         BLOB_H - 1 - (BLOB_TOP + view->floor - FIRST_ROW) + w * 32);
-            }
-        }
-        for (int w = 0; w < BLOB_COLUMN_WORDS; w++) {
-            picture[x][w] = column[w];
-            if (four_way) {
-                picture[BLOB_W - 1 - x][w] = column[w];
+                lit[w] |= halo[w] & even_rows;
             }
         }
     }
+
+    for (int w = 0; w < BLOB_COLUMN_WORDS; w++) {
+        column[w] = 0;
+    }
+    for (int w = 0; w * 32 < scene->rows; w++) {
+        add_bits(column, reverse_bits(lit[w]), BLOB_H - 32 - FIRST_ROW - w * 32);
+        if (view->symmetry == BLOB_SYMMETRY_FOUR_WAY) {
+            /* The panel reads upwards, so the reflection is the one that keeps its order. */
+            add_bits(column, lit[w], BLOB_H - 1 - (BLOB_TOP + view->floor - FIRST_ROW) + w * 32);
+        }
+    }
+}
+
+static bool same_column(const uint32_t *a, const uint32_t *b) {
+    for (int w = 0; w < BLOB_COLUMN_WORDS; w++) {
+        if (a[w] != b[w]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static void copy_column(uint32_t *to, const uint32_t *from) {
+    for (int w = 0; w < BLOB_COLUMN_WORDS; w++) {
+        to[w] = from[w];
+    }
+}
+
+/*
+ * Works out the next few frames together. The blobs are slow, so most columns look the same at
+ * both ends of such a short stretch, and then they do in between too. Only the others are worked
+ * out for the frame halfway, and so on for each half.
+ */
+static void draw_ahead(const struct blob_view *view, struct blob_film *film) {
+    const int columns = worked_out_columns(view);
+
+    for (int x = 0; x < columns; x++) {
+        if (film->changes[x]) {
+            copy_column(film->frames[0][x], film->frames[BLOB_AHEAD][x]);
+        }
+    }
+
+    for (int span = BLOB_AHEAD; span; span /= 2) {
+        for (int i = span; i <= BLOB_AHEAD; i += span * 2) {
+            struct scene scene;
+            bool scene_set = false;
+
+            for (int x = 0; x < columns; x++) {
+                if (span < BLOB_AHEAD) {
+                    if (!film->changes[x]) {
+                        continue;
+                    }
+                    if (same_column(film->frames[i - span][x], film->frames[i + span][x])) {
+                        copy_column(film->frames[i][x], film->frames[i - span][x]);
+                        continue;
+                    }
+                }
+                if (!scene_set) {
+                    set_scene(view, film->time_ms + i * film->step_ms, &scene);
+                    scene_set = true;
+                }
+                draw_column(view, &scene, x, film->frames[i][x]);
+                if (span == BLOB_AHEAD) {
+                    film->changes[x] = !same_column(film->frames[0][x], film->frames[i][x]);
+                }
+            }
+        }
+    }
+
+    for (int x = 0; x < columns; x++) {
+        if (film->changes[x]) {
+            film->changes[x] = 0;
+            for (int i = 1; i <= BLOB_AHEAD; i++) {
+                if (!same_column(film->frames[i - 1][x], film->frames[i][x])) {
+                    film->changes[x] |= 1 << i;
+                }
+            }
+        }
+    }
+}
+
+bool blob_advance(const struct blob_view *view, uint32_t step_ms, struct blob_film *film) {
+    /* Frames worked out earlier only hold while the blobs have the same room and connection. */
+    const bool follows = film->ready && film->floor == view->floor && film->link == view->link &&
+                         film->step_ms == step_ms &&
+                         film->time_ms + (film->at + 1) * step_ms == view->time_ms;
+    if (follows) {
+        if (film->at == BLOB_AHEAD) {
+            film->time_ms += BLOB_AHEAD * step_ms;
+            film->at = 0;
+            draw_ahead(view, film);
+        }
+        film->at++;
+        return true;
+    }
+
+    /* Start again from this frame. It goes last, as the next stretch carries on from there. */
+    struct scene scene;
+    set_scene(view, view->time_ms, &scene);
+    for (int x = 0; x < worked_out_columns(view); x++) {
+        draw_column(view, &scene, x, film->frames[BLOB_AHEAD][x]);
+        film->changes[x] = 1 << BLOB_AHEAD;
+    }
+    film->ready = true;
+    film->floor = view->floor;
+    film->link = view->link;
+    film->step_ms = step_ms;
+    film->time_ms = view->time_ms - BLOB_AHEAD * step_ms;
+    film->at = BLOB_AHEAD;
+    return false;
 }
 
 /* A column moved along by one or two rows, with dark coming in at the end. */
@@ -365,26 +471,59 @@ static uint32_t shifted_down(const uint32_t *column, int w, int by) {
     return (column[w] >> by) | (w < BLOB_COLUMN_WORDS - 1 ? column[w + 1] << (32 - by) : 0);
 }
 
-/* Keeps only the two pixels nearest the edge of every blob. */
-static void trace_outlines(blob_picture picture) {
+/* Which worked out column a column of the picture shows. */
+static int column_source(const struct blob_view *view, int x) {
+    return x < worked_out_columns(view) ? x : BLOB_W - 1 - x;
+}
+
+static const uint32_t *blob_column(const struct blob_view *view, const struct blob_film *film,
+                                   int x) {
     static const uint32_t dark[BLOB_COLUMN_WORDS];
-    uint32_t before[2][BLOB_COLUMN_WORDS] = {0}; /* Columns x - 2 and x - 1, as they were. */
 
-    for (int x = 0; x < BLOB_W; x++) {
-        const uint32_t *next = x + 1 < BLOB_W ? picture[x + 1] : dark;
-        const uint32_t *after_next = x + 2 < BLOB_W ? picture[x + 2] : dark;
-        uint32_t column[BLOB_COLUMN_WORDS];
+    if (x < 0 || x >= BLOB_W) {
+        return dark;
+    }
+    x = column_source(view, x);
+    /* Columns that stay the same are only kept at the ends of the stretch. */
+    return film->frames[film->changes[x] ? film->at : BLOB_AHEAD][x];
+}
 
-        memcpy(column, picture[x], sizeof(column));
-        for (int w = 0; w < BLOB_COLUMN_WORDS; w++) {
-            const uint32_t deep = before[0][w] & after_next[w] & shifted_up(column, w, 2) &
-                                  shifted_down(column, w, 2) & shifted_up(before[1], w, 1) &
-                                  shifted_down(before[1], w, 1) & shifted_up(next, w, 1) &
-                                  shifted_down(next, w, 1);
-            picture[x][w] = column[w] & ~deep;
+/* The same, but with only the two pixels nearest the edge of every blob. */
+static void outline_column(const struct blob_view *view, const struct blob_film *film, int x,
+                           uint32_t *out) {
+    const uint32_t *before = blob_column(view, film, x - 1);
+    const uint32_t *column = blob_column(view, film, x);
+    const uint32_t *after = blob_column(view, film, x + 1);
+    const uint32_t *far_before = blob_column(view, film, x - 2);
+    const uint32_t *far_after = blob_column(view, film, x + 2);
+
+    for (int w = 0; w < BLOB_COLUMN_WORDS; w++) {
+        const uint32_t deep = far_before[w] & far_after[w] & shifted_up(column, w, 2) &
+                              shifted_down(column, w, 2) & shifted_up(before, w, 1) &
+                              shifted_down(before, w, 1) & shifted_up(after, w, 1) &
+                              shifted_down(after, w, 1);
+        out[w] = column[w] & ~deep;
+    }
+}
+
+bool blob_column_changed(const struct blob_view *view, const struct blob_film *film, int x) {
+    /* An outline depends on two columns to either side as well. */
+    const int around = view->style == BLOB_STYLE_OUTLINE ? 2 : 0;
+
+    for (int i = MAX_OF(x - around, 0); i <= MIN_OF(x + around, BLOB_W - 1); i++) {
+        if (film->changes[column_source(view, i)] & (1 << film->at)) {
+            return true;
         }
-        memcpy(before[0], before[1], sizeof(before[0]));
-        memcpy(before[1], column, sizeof(before[1]));
+    }
+    return false;
+}
+
+void blob_read_column(const struct blob_view *view, const struct blob_film *film, int x,
+                      uint32_t *column) {
+    if (view->style == BLOB_STYLE_OUTLINE) {
+        outline_column(view, film, x, column);
+    } else {
+        copy_column(column, blob_column(view, film, x));
     }
 }
 
@@ -546,18 +685,5 @@ void blob_draw_status(const struct blob_view *view, blob_picture picture) {
     draw_link(picture, view);
     if (view->word) {
         draw_word(picture, view->word);
-    }
-}
-
-void blob_draw_frame(const struct blob_view *view, const blob_picture status,
-                     blob_picture picture) {
-    draw_blobs(view, picture);
-    if (view->style == BLOB_STYLE_OUTLINE) {
-        trace_outlines(picture);
-    }
-    for (int x = 0; x < BLOB_W; x++) {
-        for (int w = 0; w < BLOB_COLUMN_WORDS; w++) {
-            picture[x][w] |= status[x][w];
-        }
     }
 }

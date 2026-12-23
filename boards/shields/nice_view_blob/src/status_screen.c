@@ -80,50 +80,64 @@ static const struct spi_dt_spec panel =
 /* The command, then the number, pixels and a spare byte for each line, then one more spare. */
 static uint8_t transfer[1 + BLOB_W * (LINE_BYTES + 2) + 1];
 
-static blob_picture status, picture; /* What to show. */
-static blob_picture shown;           /* What the panel holds, if valid. */
+static struct blob_film film; /* The blobs. */
+static blob_picture status;   /* What goes over them. */
+static blob_picture shown;    /* What the panel holds, if valid. */
 static bool shown_valid;
 
-static bool same_line(const uint32_t *a, const uint32_t *b) {
-    for (int w = 0; w < BLOB_COLUMN_WORDS; w++) {
-        if (a[w] != b[w]) {
-            return false;
-        }
-    }
-    return true;
-}
+#if CONFIG_NICE_VIEW_BLOB_FPS > 0
+#define FRAME_MS (1000 / CONFIG_NICE_VIEW_BLOB_FPS)
+#else
+#define FRAME_MS 0
+#endif
 
-static int send_changed_lines(void) {
+/*
+ * Shows the film's current frame. Unless told to send everything at once, a line that changes waits
+ * for one more frame, so that two changes in a row go out as one. That is too short to see, and it
+ * keeps high frame rates from sending more than low ones do.
+ */
+static void draw(bool everything) {
+    static bool waiting[BLOB_W];
     size_t length = 0;
 
+    everything |= !shown_valid;
     transfer[length++] = PANEL_WRITE;
     for (int x = 0; x < BLOB_W; x++) {
-        if (shown_valid && same_line(picture[x], shown[x])) {
+        uint32_t line[BLOB_COLUMN_WORDS];
+        bool changed = !shown_valid;
+
+        if (!everything && !waiting[x]) {
+            waiting[x] = blob_column_changed(&view, &film, x);
             continue;
         }
+        waiting[x] = false;
+
+        blob_read_column(&view, &film, x, line);
+        for (int w = 0; w < BLOB_COLUMN_WORDS; w++) {
+            line[w] |= status[x][w];
+            changed |= line[w] != shown[x][w];
+        }
+        if (!changed) {
+            continue;
+        }
+
         transfer[length++] = x + 1;
         for (int w = 0; w < BLOB_COLUMN_WORDS; w++) {
-            sys_put_le32(IS_ENABLED(CONFIG_NICE_VIEW_BLOB_LIGHT) ? ~picture[x][w] : picture[x][w],
+            shown[x][w] = line[w];
+            sys_put_le32(IS_ENABLED(CONFIG_NICE_VIEW_BLOB_LIGHT) ? ~line[w] : line[w],
                          &transfer[length]);
             length += sizeof(uint32_t);
-            shown[x][w] = picture[x][w];
         }
         transfer[length++] = 0;
     }
     if (length == 1) {
-        return 0;
+        return;
     }
     transfer[length++] = 0;
 
     const struct spi_buf buffer = {.buf = transfer, .len = length};
     const struct spi_buf_set buffers = {.buffers = &buffer, .count = 1};
-    return spi_write_dt(&panel, &buffers);
-}
-
-static void draw(void) {
-    blob_draw_frame(&view, status, picture);
-
-    const int err = send_changed_lines();
+    const int err = spi_write_dt(&panel, &buffers);
     if (err) {
         LOG_WRN("Failed to update the panel: %d", err);
     }
@@ -136,7 +150,6 @@ static void draw(void) {
 
 #if CONFIG_NICE_VIEW_BLOB_FPS > 0
 
-#define FRAME_MS (1000 / CONFIG_NICE_VIEW_BLOB_FPS)
 #define FLOOR_STEP DIV_ROUND_UP(FLOOR_SPEED, CONFIG_NICE_VIEW_BLOB_FPS)
 
 static bool moving;
@@ -157,7 +170,8 @@ static void animate(struct k_work *work) {
         view.floor = MAX(view.floor - FLOOR_STEP, target);
     }
     view.time_ms += FRAME_MS;
-    draw();
+    blob_advance(&view, FRAME_MS, &film);
+    draw(false);
 }
 
 #endif
@@ -170,6 +184,8 @@ static void show_status(struct k_work *work) {
         lv_refr_now(NULL);
         started = true;
     }
+    blob_draw_status(&view, status);
+
 #if CONFIG_NICE_VIEW_BLOB_FPS > 0
     /* While the blobs move, they glide to the new floor by themselves. */
     if (!moving) {
@@ -178,8 +194,10 @@ static void show_status(struct k_work *work) {
 #else
     view.floor = target_floor();
 #endif
-    blob_draw_status(&view, status);
-    draw();
+    if (!film.ready || film.floor != view.floor || film.link != view.link) {
+        blob_advance(&view, FRAME_MS, &film);
+    }
+    draw(true);
 }
 
 static K_WORK_DEFINE(status_work, show_status);
