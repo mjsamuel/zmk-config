@@ -4,7 +4,11 @@
 #include <string.h>
 
 #include <lvgl.h>
+#include <zephyr/device.h>
+#include <zephyr/drivers/spi.h>
 #include <zephyr/kernel.h>
+#include <zephyr/logging/log.h>
+#include <zephyr/sys/byteorder.h>
 
 #include <zmk/activity.h>
 #include <zmk/battery.h>
@@ -16,6 +20,8 @@
 #include <zmk/usb.h>
 
 #include "blob_render.h"
+
+LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 
 #define IS_CENTRAL (!IS_ENABLED(CONFIG_ZMK_SPLIT) || IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL))
 
@@ -31,19 +37,11 @@
 #include <zmk/split/bluetooth/peripheral.h>
 #endif
 
-/* The panel is wired sideways: its columns are the upright picture's rows, bottom first. */
-#define PANEL_W BLOB_H
-#define PANEL_H BLOB_W
-
-/* Rows the blobs' floor moves per frame when a layer name appears or leaves. */
-#define FLOOR_STEP 5
+/* How fast the blobs' floor moves when a layer name appears or leaves, in rows per second. */
+#define FLOOR_SPEED 20
 
 /* Starts the halves at different points, so that they never show the same picture. */
 #define START_MS (IS_CENTRAL ? 97000 : 194000)
-
-static lv_color_t panel[PANEL_W * PANEL_H];
-static uint8_t frame[BLOB_H][BLOB_W];
-static lv_obj_t *canvas;
 
 /* Everything below is only touched from the display work queue. */
 static struct blob_view view = {
@@ -51,6 +49,8 @@ static struct blob_view view = {
     .style = IS_ENABLED(CONFIG_NICE_VIEW_BLOB_STYLE_OUTLINE) ? BLOB_STYLE_OUTLINE
              : IS_ENABLED(CONFIG_NICE_VIEW_BLOB_STYLE_HALO)  ? BLOB_STYLE_HALO
                                                              : BLOB_STYLE_SOLID,
+    .symmetry = IS_ENABLED(CONFIG_NICE_VIEW_BLOB_SYMMETRY_FOUR_WAY) ? BLOB_SYMMETRY_FOUR_WAY
+                                                                    : BLOB_SYMMETRY_NONE,
     .link = BLOB_LINK_LOST,
     .time_ms = START_MS,
     .floor = BLOB_FLOOR,
@@ -58,21 +58,76 @@ static struct blob_view view = {
 
 static int16_t target_floor(void) { return view.word ? BLOB_FLOOR_WITH_WORD : BLOB_FLOOR; }
 
-static void draw(void) {
-    /* On this one-bit panel, LVGL's black is the bright state and its white is the dark one. */
-    const lv_color_t lit =
-        IS_ENABLED(CONFIG_NICE_VIEW_BLOB_LIGHT) ? lv_color_white() : lv_color_black();
-    const lv_color_t unlit =
-        IS_ENABLED(CONFIG_NICE_VIEW_BLOB_LIGHT) ? lv_color_black() : lv_color_white();
+/**
+ * Panel
+ *
+ * Pictures go straight to the panel. LVGL would redraw all 10,880 pixels one by one and send every
+ * line of them, while from one frame to the next only a few lines change. The panel takes any set
+ * of lines in one transfer, so the processor can sleep until all of them are out.
+ **/
 
-    blob_render(&view, frame);
+#define PANEL_NODE DT_CHOSEN(zephyr_display)
+#define PANEL_WRITE 0x01
+#define LINE_BYTES (BLOB_H / 8)
 
-    for (int y = 0; y < BLOB_H; y++) {
-        for (int x = 0; x < BLOB_W; x++) {
-            panel[x * PANEL_W + (PANEL_W - 1 - y)] = (frame[y][x] & 1) ? lit : unlit;
+BUILD_ASSERT(DT_NODE_HAS_COMPAT(PANEL_NODE, sharp_ls0xx), "The blobs need a nice!view");
+BUILD_ASSERT(DT_PROP(PANEL_NODE, width) == BLOB_H && DT_PROP(PANEL_NODE, height) == BLOB_W,
+             "The blobs need a 160x68 panel");
+
+static const struct spi_dt_spec panel =
+    SPI_DT_SPEC_GET(PANEL_NODE, SPI_OP_MODE_MASTER | SPI_WORD_SET(8) | SPI_TRANSFER_LSB, 0);
+
+/* The command, then the number, pixels and a spare byte for each line, then one more spare. */
+static uint8_t transfer[1 + BLOB_W * (LINE_BYTES + 2) + 1];
+
+static blob_picture status, picture; /* What to show. */
+static blob_picture shown;           /* What the panel holds, if valid. */
+static bool shown_valid;
+
+static bool same_line(const uint32_t *a, const uint32_t *b) {
+    for (int w = 0; w < BLOB_COLUMN_WORDS; w++) {
+        if (a[w] != b[w]) {
+            return false;
         }
     }
-    lv_obj_invalidate(canvas);
+    return true;
+}
+
+static int send_changed_lines(void) {
+    size_t length = 0;
+
+    transfer[length++] = PANEL_WRITE;
+    for (int x = 0; x < BLOB_W; x++) {
+        if (shown_valid && same_line(picture[x], shown[x])) {
+            continue;
+        }
+        transfer[length++] = x + 1;
+        for (int w = 0; w < BLOB_COLUMN_WORDS; w++) {
+            sys_put_le32(IS_ENABLED(CONFIG_NICE_VIEW_BLOB_LIGHT) ? ~picture[x][w] : picture[x][w],
+                         &transfer[length]);
+            length += sizeof(uint32_t);
+            shown[x][w] = picture[x][w];
+        }
+        transfer[length++] = 0;
+    }
+    if (length == 1) {
+        return 0;
+    }
+    transfer[length++] = 0;
+
+    const struct spi_buf buffer = {.buf = transfer, .len = length};
+    const struct spi_buf_set buffers = {.buffers = &buffer, .count = 1};
+    return spi_write_dt(&panel, &buffers);
+}
+
+static void draw(void) {
+    blob_draw_frame(&view, status, picture);
+
+    const int err = send_changed_lines();
+    if (err) {
+        LOG_WRN("Failed to update the panel: %d", err);
+    }
+    shown_valid = !err; /* After a failure, send every line next time. */
 }
 
 /**
@@ -82,6 +137,7 @@ static void draw(void) {
 #if CONFIG_NICE_VIEW_BLOB_FPS > 0
 
 #define FRAME_MS (1000 / CONFIG_NICE_VIEW_BLOB_FPS)
+#define FLOOR_STEP DIV_ROUND_UP(FLOOR_SPEED, CONFIG_NICE_VIEW_BLOB_FPS)
 
 static bool moving;
 
@@ -106,17 +162,30 @@ static void animate(struct k_work *work) {
 
 #endif
 
-/* Shows new status at once. While the blobs move, they glide to the new floor by themselves. */
-static void refresh(void) {
+static void show_status(struct k_work *work) {
+    static bool started;
+
+    if (!started) {
+        /* Let LVGL draw its empty screen now, as it would otherwise do so over the blobs later. */
+        lv_refr_now(NULL);
+        started = true;
+    }
 #if CONFIG_NICE_VIEW_BLOB_FPS > 0
+    /* While the blobs move, they glide to the new floor by themselves. */
     if (!moving) {
         view.floor = target_floor();
     }
 #else
     view.floor = target_floor();
 #endif
+    blob_draw_status(&view, status);
     draw();
 }
+
+static K_WORK_DEFINE(status_work, show_status);
+
+/* Shows new status at once. Changes that come together are drawn together. */
+static void refresh(void) { k_work_submit_to_queue(zmk_display_work_q(), &status_work); }
 
 #if CONFIG_NICE_VIEW_BLOB_FPS > 0
 
@@ -265,11 +334,8 @@ ZMK_SUBSCRIPTION(blob_layer, zmk_layer_state_changed);
 #endif
 
 lv_obj_t *zmk_display_status_screen() {
+    /* Stays empty: ZMK needs a screen to load, and the blobs are drawn past it. */
     lv_obj_t *screen = lv_obj_create(NULL);
-
-    canvas = lv_canvas_create(screen);
-    lv_canvas_set_buffer(canvas, panel, PANEL_W, PANEL_H, LV_IMG_CF_TRUE_COLOR);
-    lv_obj_align(canvas, LV_ALIGN_TOP_LEFT, 0, 0);
 
     blob_battery_init();
     blob_link_init();

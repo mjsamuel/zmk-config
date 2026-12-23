@@ -9,7 +9,20 @@
 #define BLOB_W 68
 #define BLOB_H 160
 
+/*
+ * Pictures are kept the way the panel takes them, one bit per pixel. Each of its lines is a column
+ * of the upright picture, read from the bottom up: row y is bit BLOB_H - 1 - y, and 1 is lit.
+ */
+#define BLOB_COLUMN_WORDS (BLOB_H / 32)
+
+typedef uint32_t blob_picture[BLOB_W][BLOB_COLUMN_WORDS];
+
 enum blob_style { BLOB_STYLE_SOLID, BLOB_STYLE_OUTLINE, BLOB_STYLE_HALO };
+
+enum blob_symmetry {
+    BLOB_SYMMETRY_NONE,
+    BLOB_SYMMETRY_FOUR_WAY, /* Mirrored left to right and top to bottom. */
+};
 
 enum blob_link {
     BLOB_LINK_CONNECTED,
@@ -20,6 +33,7 @@ enum blob_link {
 struct blob_view {
     bool central;
     enum blob_style style;
+    enum blob_symmetry symmetry;
     enum blob_link link;
     uint8_t profile;     /* Active Bluetooth profile, 0 to 4. Central half only. */
     uint8_t battery;     /* Percent. */
@@ -32,5 +46,8 @@ struct blob_view {
 #define BLOB_FLOOR 156           /* Whole screen. */
 #define BLOB_FLOOR_WITH_WORD 139 /* Room for the layer name. */
 
-/* Draws one frame. Bit 0 of each byte is the pixel: 1 is lit. */
-void blob_render(const struct blob_view *view, uint8_t frame[BLOB_H][BLOB_W]);
+/* Draws the parts that stay put: battery, connection and layer name. */
+void blob_draw_status(const struct blob_view *view, blob_picture picture);
+
+/* Draws the blobs over a copy of the status picture. */
+void blob_draw_frame(const struct blob_view *view, const blob_picture status, blob_picture picture);
