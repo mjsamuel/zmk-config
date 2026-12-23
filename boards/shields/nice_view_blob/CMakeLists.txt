@@ -4,5 +4,7 @@ if(CONFIG_ZMK_DISPLAY AND CONFIG_NICE_VIEW_BLOB)
   zephyr_library_sources(src/blob_render.c)
 
   # Drawing runs many times a second, so here speed is worth the extra flash.
-  set_source_files_properties(src/blob_render.c PROPERTIES COMPILE_OPTIONS -O2)
+  set_source_files_properties(src/blob_render.c
+    TARGET_DIRECTORY ${ZEPHYR_CURRENT_LIBRARY}
+    PROPERTIES COMPILE_OPTIONS -O3)
 endif()

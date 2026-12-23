@@ -30,8 +30,8 @@ config NICE_VIEW_BLOB
 
 config NICE_VIEW_BLOB_FPS
     int "Blob frames per second (0 keeps a still picture)"
-    range 0 15
-    default 12
+    range 0 30
+    default 24
     help
       How often the blobs are redrawn while you type. Higher is smoother but
       uses more battery. The blobs drift at the same speed whatever the value.
