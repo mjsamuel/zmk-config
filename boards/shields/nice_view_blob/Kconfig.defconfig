@@ -1,7 +1,7 @@
 if SHIELD_NICE_VIEW_BLOB
 
 config LV_Z_VDB_SIZE
-    default 100
+    default 10
 
 config LV_DPI_DEF
     default 161
@@ -27,16 +27,26 @@ config LV_Z_MEM_POOL_SIZE
 config NICE_VIEW_BLOB
     bool
     default y if ZMK_DISPLAY_STATUS_SCREEN_CUSTOM
-    select LV_USE_IMG
-    select LV_USE_CANVAS
 
 config NICE_VIEW_BLOB_FPS
     int "Blob frames per second (0 keeps a still picture)"
     range 0 15
-    default 4
+    default 12
     help
       How often the blobs are redrawn while you type. Higher is smoother but
       uses more battery. The blobs drift at the same speed whatever the value.
+
+choice NICE_VIEW_BLOB_SYMMETRY
+    prompt "Blob symmetry"
+    default NICE_VIEW_BLOB_SYMMETRY_FOUR_WAY
+
+config NICE_VIEW_BLOB_SYMMETRY_FOUR_WAY
+    bool "Mirrored left to right and top to bottom"
+
+config NICE_VIEW_BLOB_SYMMETRY_NONE
+    bool "None, blobs drift freely"
+
+endchoice
 
 choice NICE_VIEW_BLOB_STYLE
     prompt "Blob style"

@@ -24,15 +24,26 @@ CONFIG_ZMK_DISPLAY_STATUS_SCREEN_CUSTOM=y
 
 It is written for ZMK v0.3 (LVGL 8).
 
+## Power
+
+The blobs are drawn straight to the panel, past LVGL:
+
+- With four-way symmetry only a quarter of the picture is worked out, and the rest is mirrored.
+- Only the panel lines that changed are sent, all in one transfer, so the processor sleeps meanwhile.
+- `nice_view_blob.conf` raises `CONFIG_ZMK_DISPLAY_TICK_PERIOD_MS`, so that ZMK doesn't wake 100
+  times a second for LVGL. Setting it lower again only costs battery.
+
 ## Settings
 
-| Option                                | Type | Default | What it does                                                                                                     |
-| ------------------------------------- | ---- | ------- | ---------------------------------------------------------------------------------------------------------------- |
-| `CONFIG_NICE_VIEW_BLOB_FPS`           | int  | 4       | Frames per second, 0 to 15. The blobs drift at the same speed whatever the value. 0 keeps a still picture.       |
-| `CONFIG_NICE_VIEW_BLOB_STYLE_SOLID`   | bool | y       | Solid blobs. Set only one of the three styles.                                                                   |
-| `CONFIG_NICE_VIEW_BLOB_STYLE_OUTLINE` | bool | n       | Outlines only.                                                                                                   |
-| `CONFIG_NICE_VIEW_BLOB_STYLE_HALO`    | bool | n       | Solid blobs with a dithered halo.                                                                                |
-| `CONFIG_NICE_VIEW_BLOB_LIGHT`         | bool | n       | Dark blobs on a light background.                                                                                |
+| Option                                    | Type | Default | What it does                                                                                               |
+| ----------------------------------------- | ---- | ------- | ---------------------------------------------------------------------------------------------------------- |
+| `CONFIG_NICE_VIEW_BLOB_FPS`               | int  | 12      | Frames per second, 0 to 15. The blobs drift at the same speed whatever the value. 0 keeps a still picture. |
+| `CONFIG_NICE_VIEW_BLOB_SYMMETRY_FOUR_WAY` | bool | y       | Mirrors the blobs left to right and top to bottom. Set only one of the two symmetries.                     |
+| `CONFIG_NICE_VIEW_BLOB_SYMMETRY_NONE`     | bool | n       | Lets the blobs drift freely.                                                                               |
+| `CONFIG_NICE_VIEW_BLOB_STYLE_SOLID`       | bool | y       | Solid blobs. Set only one of the three styles.                                                             |
+| `CONFIG_NICE_VIEW_BLOB_STYLE_OUTLINE`     | bool | n       | Outlines only.                                                                                             |
+| `CONFIG_NICE_VIEW_BLOB_STYLE_HALO`        | bool | n       | Solid blobs with a dithered halo.                                                                          |
+| `CONFIG_NICE_VIEW_BLOB_LIGHT`             | bool | n       | Dark blobs on a light background.                                                                          |
 
 Settings in `config/urchin.conf` apply to both halves. To set them for one half, add
 `config/urchin_left.conf` or `config/urchin_right.conf`.
