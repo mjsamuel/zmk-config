@@ -4,8 +4,6 @@ manifest:
       url-base: https://github.com/zmkfirmware
     - name: duckyb # kyek / duckyb
       url-base: https://github.com/duckyb
-    - name: m165437 # nice-view-gem
-      url-base: https://github.com/M165437
   projects:
     - name: zmk
       remote: zmkfirmware
@@ -14,8 +12,5 @@ manifest:
     - name: urchin-zmk-module
       remote: duckyb
       revision: main
-    - name: nice-view-gem
-      remote: m165437
-      revision: v0.3.0
   self:
     path: config
