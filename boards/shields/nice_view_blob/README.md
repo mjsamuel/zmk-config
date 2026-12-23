@@ -40,7 +40,7 @@ The blobs are drawn straight to the panel, past LVGL:
 
 | Option                                    | Type | Default | What it does                                                                                               |
 | ----------------------------------------- | ---- | ------- | ---------------------------------------------------------------------------------------------------------- |
-| `CONFIG_NICE_VIEW_BLOB_FPS`               | int  | 12      | Frames per second, 0 to 30. The blobs drift at the same speed whatever the value. 0 keeps a still picture. |
+| `CONFIG_NICE_VIEW_BLOB_FPS`               | int  | 24      | Frames per second, 0 to 30. The blobs drift at the same speed whatever the value. 0 keeps a still picture. |
 | `CONFIG_NICE_VIEW_BLOB_SYMMETRY_FOUR_WAY` | bool | y       | Mirrors the blobs left to right and top to bottom. Set only one of the two symmetries.                     |
 | `CONFIG_NICE_VIEW_BLOB_SYMMETRY_NONE`     | bool | n       | Lets the blobs drift freely.                                                                               |
 | `CONFIG_NICE_VIEW_BLOB_STYLE_SOLID`       | bool | y       | Solid blobs. Set only one of the three styles.                                                             |
