@@ -350,8 +350,8 @@ def main():
             (IMAGES / f"{files[name]}-{theme}.svg").write_text(draw_layer(name, keymap, screens, colours))
         source = f"./{(IMAGES / files[name]).relative_to(ROOT).as_posix()}"
         pictures.append(
-            f'<picture>\n  <source media="(prefers-color-scheme: dark)" srcset="{source}-dark.svg">\n'
-            f'  <img src="{source}-light.svg" alt="{escape(name.capitalize())} layer">\n</picture>'
+            f'<p>\n<picture>\n  <source media="(prefers-color-scheme: dark)" srcset="{source}-dark.svg">\n'
+            f'  <img src="{source}-light.svg" alt="{escape(name.capitalize())} layer">\n</picture>\n</p>'
         )
 
     start, end = "<!-- keymap: drawn by keymap-diagram/draw.py -->", "<!-- /keymap -->"
