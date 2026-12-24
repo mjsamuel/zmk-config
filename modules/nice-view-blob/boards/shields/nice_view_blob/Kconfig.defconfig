@@ -43,6 +43,14 @@ choice NICE_VIEW_BLOB_SYMMETRY
 config NICE_VIEW_BLOB_SYMMETRY_FOUR_WAY
     bool "Mirrored left to right and top to bottom"
 
+config NICE_VIEW_BLOB_SYMMETRY_ACROSS
+    bool "The same, as one picture over the screens of both halves"
+    depends on NICE_VIEW_BLOB_SYNC
+    help
+      Blobs drift off one screen and onto the other. The central half has to be
+      the left one. It draws more than a picture for each half does, so consider
+      a lower frame rate.
+
 config NICE_VIEW_BLOB_SYMMETRY_NONE
     bool "None, blobs drift freely"
 

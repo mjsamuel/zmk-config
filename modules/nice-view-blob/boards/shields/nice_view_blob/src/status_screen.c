@@ -52,8 +52,9 @@ static struct blob_view view = {
     .style = IS_ENABLED(CONFIG_NICE_VIEW_BLOB_STYLE_OUTLINE) ? BLOB_STYLE_OUTLINE
              : IS_ENABLED(CONFIG_NICE_VIEW_BLOB_STYLE_HALO)  ? BLOB_STYLE_HALO
                                                              : BLOB_STYLE_SOLID,
-    .symmetry = IS_ENABLED(CONFIG_NICE_VIEW_BLOB_SYMMETRY_FOUR_WAY) ? BLOB_SYMMETRY_FOUR_WAY
-                                                                    : BLOB_SYMMETRY_NONE,
+    .symmetry = IS_ENABLED(CONFIG_NICE_VIEW_BLOB_SYMMETRY_ACROSS)     ? BLOB_SYMMETRY_ACROSS
+                : IS_ENABLED(CONFIG_NICE_VIEW_BLOB_SYMMETRY_FOUR_WAY) ? BLOB_SYMMETRY_FOUR_WAY
+                                                                      : BLOB_SYMMETRY_NONE,
     .link = BLOB_LINK_LOST,
     .status_link = BLOB_LINK_LOST,
     .motion.apart_from = 256,

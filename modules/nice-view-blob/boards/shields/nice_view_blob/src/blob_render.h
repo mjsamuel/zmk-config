@@ -22,6 +22,7 @@ enum blob_style { BLOB_STYLE_SOLID, BLOB_STYLE_OUTLINE, BLOB_STYLE_HALO };
 enum blob_symmetry {
     BLOB_SYMMETRY_NONE,
     BLOB_SYMMETRY_FOUR_WAY, /* Mirrored left to right and top to bottom. */
+    BLOB_SYMMETRY_ACROSS,   /* The same, but as one picture over the screens of both halves. */
 };
 
 enum blob_link {

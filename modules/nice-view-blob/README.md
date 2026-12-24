@@ -39,6 +39,23 @@ and connection.
 Flash both halves after changing it. It needs a Bluetooth split, and `CONFIG_NICE_VIEW_BLOB_FPS`
 above 0.
 
+## One picture across both halves
+
+With `CONFIG_NICE_VIEW_BLOB_SYMMETRY_ACROSS=y` as well, blobs drift off one screen and onto the
+other. The picture is mirrored about the gap, and top to bottom. When idle, the dot sits across the
+gap, with half of it on each screen.
+
+- The central half has to be the left one, and the halves have to be kept in step.
+- The gap is a pretend 12 pixels. At its real size, blobs would spend most of their time out of
+  sight.
+- It is more work than a picture for each half. Measured by running the drawing code on a computer,
+  with the battery at 80%:
+
+  | Compared with a picture for each half at 24 fps | Drawing | Sent to the panel |
+  | ----------------------------------------------- | ------- | ----------------- |
+  | Across both, 12 fps                             | 1.2 x   | 1.05 x            |
+  | Across both, 24 fps                             | 2 x     | 1.4 x             |
+
 ## Use
 
 Add `nice_view_blob` after `nice_view_adapter` in `build.yaml`, for both halves, and set these in
@@ -55,7 +72,8 @@ It is written for ZMK v0.3 (LVGL 8).
 
 The blobs are drawn straight to the panel, past LVGL:
 
-- With four-way symmetry only a quarter of the picture is worked out, and the rest is mirrored.
+- With four-way symmetry only a quarter of the picture is worked out, and the rest is mirrored. A
+  picture across both halves only has its top half mirrored on each.
 - Four frames are worked out at a time. Columns that look the same at both ends of that stretch are
   not worked out again in between.
 - Only the panel lines that changed are sent, all in one transfer, so the processor sleeps meanwhile.
@@ -68,7 +86,8 @@ The blobs are drawn straight to the panel, past LVGL:
 | Option                                    | Type | Default | What it does                                                                                               |
 | ----------------------------------------- | ---- | ------- | ---------------------------------------------------------------------------------------------------------- |
 | `CONFIG_NICE_VIEW_BLOB_FPS`               | int  | 24      | Frames per second, 0 to 30. The blobs drift at the same speed whatever the value. 0 keeps a still picture. |
-| `CONFIG_NICE_VIEW_BLOB_SYMMETRY_FOUR_WAY` | bool | y       | Mirrors the blobs left to right and top to bottom. Set only one of the two symmetries.                     |
+| `CONFIG_NICE_VIEW_BLOB_SYMMETRY_FOUR_WAY` | bool | y       | Mirrors the blobs left to right and top to bottom. Set only one of the three symmetries.                   |
+| `CONFIG_NICE_VIEW_BLOB_SYMMETRY_ACROSS`   | bool | n       | The same, as one picture over both screens. Needs `CONFIG_NICE_VIEW_BLOB_SYNC`.                            |
 | `CONFIG_NICE_VIEW_BLOB_SYMMETRY_NONE`     | bool | n       | Lets the blobs drift freely.                                                                               |
 | `CONFIG_NICE_VIEW_BLOB_STYLE_SOLID`       | bool | y       | Solid blobs. Set only one of the three styles.                                                             |
 | `CONFIG_NICE_VIEW_BLOB_STYLE_OUTLINE`     | bool | n       | Outlines only.                                                                                             |

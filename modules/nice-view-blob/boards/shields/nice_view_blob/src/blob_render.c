@@ -52,7 +52,19 @@ static const struct ball four_way_balls[] = {
     {1536, 0, 72, 79000, 103000, 0, 22947},
 };
 
-_Static_assert(COUNT(free_balls) <= BLOB_MAX_BALLS && COUNT(four_way_balls) <= BLOB_MAX_BALLS,
+/* The same, for one picture over both screens. The last only shows as the dot, while resting. */
+static const struct ball across_balls[] = {
+    {2560, 98, 46, 79000, 97000, 6258, 14603},
+    {1920, 98, 84, 89000, 107000, 27119, 37549},
+    {1408, 98, 97, 101000, 83000, 47980, 4172},
+    {2304, 98, 74, 109000, 73000, 40000, 52000},
+    {1792, 98, 30, 93000, 103000, 16000, 22947},
+    {1536, 98, 92, 71000, 113000, 58000, 9000},
+    {0, 0, 0, 79000, 73000, 0, 0},
+};
+
+_Static_assert(COUNT(free_balls) <= BLOB_MAX_BALLS && COUNT(four_way_balls) <= BLOB_MAX_BALLS &&
+                   COUNT(across_balls) <= BLOB_MAX_BALLS,
                "Not enough room for the balls");
 
 struct placed_ball {
@@ -62,8 +74,18 @@ struct placed_ball {
     int32_t scale;        /* Turns 1/256 pixel^2 into a 1/4096 fraction of reach^2. */
 };
 
-#define MAX_PLACED (COUNT(four_way_balls) * 4)
+/* With every reflection of all but the dot. Kept tight, as they go on a small stack. */
+#define MAX_PLACED ((COUNT(across_balls) - 1) * 4 + 1)
 #define HALF_HEIGHT ((BLOB_FLOOR - BLOB_TOP) * 128)
+#define HALF_WIDTH (33 * 256)
+
+/*
+ * How many pixels lie between the two screens when one picture covers both. The real gap is far
+ * wider, but blobs would spend most of their time out of sight in it.
+ */
+#define GAP 12
+#define ACROSS_HALF_WIDTH ((BLOB_W + GAP / 2 - 1) * 256)
+#define SCREEN_MIDDLE ((BLOB_W + GAP) * 128) /* From the middle of the gap. */
 
 /* The first row blobs may touch: merging balls can bulge a little past BLOB_TOP. */
 #define FIRST_ROW (BLOB_TOP - 2)
@@ -116,6 +138,7 @@ static int32_t drift(uint32_t time_ms, uint32_t period, uint32_t fast_percent, u
 #define PULSE_MS 1250
 #define BURST_MS 600
 #define DOT_RADIUS (15 * 256)
+#define ACROSS_DOT_RADIUS (26 * 256)
 
 /* Turns an even share into one that starts and ends slowly. */
 static int32_t smooth(int32_t share) { return share * share * (768 - 2 * share) / 65536; }
@@ -174,10 +197,27 @@ struct spot {
     int32_t x, y, radius;
 };
 
+static bool is_mirrored(const struct blob_view *view) {
+    return view->symmetry != BLOB_SYMMETRY_NONE;
+}
+
+static bool is_across(const struct blob_view *view) {
+    return view->symmetry == BLOB_SYMMETRY_ACROSS;
+}
+
+/* How far from the middle the blobs may go. */
+static int32_t half_width(const struct blob_view *view) {
+    return is_across(view) ? ACROSS_HALF_WIDTH : HALF_WIDTH;
+}
+
 static const struct ball *balls_of(const struct blob_view *view, size_t *count) {
     if (view->symmetry == BLOB_SYMMETRY_FOUR_WAY) {
         *count = COUNT(four_way_balls);
         return four_way_balls;
+    }
+    if (is_across(view)) {
+        *count = COUNT(across_balls);
+        return across_balls;
     }
     *count = COUNT(free_balls);
     return free_balls;
@@ -192,12 +232,12 @@ static struct spot drifted(const struct blob_view *view, const struct ball *b, s
     const int32_t dx = drift(then, b->period_x, 43, b->phase_x, b->phase_y);
     const int32_t dy = drift(then, b->period_y, 47, b->phase_y, b->phase_x);
     struct spot spot = {
-        .x = dx * ((33 * 256 - b->radius) * b->reach_x / 100) / 32768,
+        .x = dx * ((half_width(view) - b->radius) * b->reach_x / 100) / 32768,
         .y = dy * ((HALF_HEIGHT - b->radius) * b->reach_y / 100) / 32768,
         .radius = b->radius,
     };
 
-    if (view->symmetry == BLOB_SYMMETRY_FOUR_WAY) {
+    if (is_mirrored(view)) {
         /* The reflections make the sides equal, so use the one that keeps glides short. */
         spot.x = spot.x < 0 ? -spot.x : spot.x;
         spot.y = spot.y < 0 ? -spot.y : spot.y;
@@ -216,15 +256,19 @@ static struct spot apart_spot(const struct blob_view *view, const struct ball *b
     const int32_t dx = drift(time_ms, b->period_x, 43, b->phase_x, b->phase_y) * 5 / 128;
     const int32_t dy = drift(time_ms, b->period_y, 47, b->phase_y, b->phase_x) * 5 / 128;
 
-    if (view->symmetry == BLOB_SYMMETRY_FOUR_WAY) {
-        /* Two balls and their reflections. The rest shrink away where they are. */
-        if (i > 1) {
+    if (is_mirrored(view)) {
+        /*
+         * Two balls and their reflections on each screen. The rest shrink away where they are. One
+         * picture over both screens has no mirror line down each, so there it takes four balls.
+         */
+        const bool across = is_across(view);
+        if (i > (across ? 3 : 1)) {
             return (struct spot){.x = home.x, .y = home.y, .radius = 0};
         }
         return (struct spot){
-            .x = 15 * 256 + dx,
-            .y = HALF_HEIGHT * (i ? 3 : 1) / 4 + dy,
-            .radius = i ? 1536 : 1792,
+            .x = (across ? SCREEN_MIDDLE : 0) + (i > 1 ? -15 : 15) * 256 + dx,
+            .y = HALF_HEIGHT * (i % 2 ? 3 : 1) / 4 + dy,
+            .radius = i % 2 ? 1536 : 1792,
         };
     }
     /* Two staggered columns. */
@@ -263,13 +307,13 @@ static struct spot ball_spot(const struct blob_view *view, const struct ball *b,
 
     const int32_t kick = kick_share(view, i, time_ms);
     if (kick) {
-        const bool four_way = view->symmetry == BLOB_SYMMETRY_FOUR_WAY;
-        const int32_t out = four_way || i % 2 ? kick : -kick;
+        const bool mirrored = is_mirrored(view);
+        const int32_t out = mirrored || i % 2 ? kick : -kick;
         if (b->reach_x) {
-            spot.x = pushed(spot.x, out * 5, 33 * 256 - spot.radius);
+            spot.x = pushed(spot.x, out * 5, half_width(view) - spot.radius);
         }
         if (b->reach_y) {
-            spot.y = pushed(spot.y, (i % 4 < 2 ? out : -out) * (four_way && i % 4 >= 2 ? -14 : 14),
+            spot.y = pushed(spot.y, (i % 4 < 2 ? out : -out) * (mirrored && i % 4 >= 2 ? -14 : 14),
                             HALF_HEIGHT - spot.radius);
         }
         if (!b->reach_x && !b->reach_y) {
@@ -279,11 +323,11 @@ static struct spot ball_spot(const struct blob_view *view, const struct ball *b,
 
     if (rest) {
         /* One ball grows into the dot, and the others vanish into it. */
-        const bool is_dot =
-            view->symmetry == BLOB_SYMMETRY_FOUR_WAY ? !b->reach_x && !b->reach_y : !i;
+        const bool is_dot = is_mirrored(view) ? !b->reach_x && !b->reach_y : !i;
+        const int32_t dot_radius = is_across(view) ? ACROSS_DOT_RADIUS : DOT_RADIUS;
         spot.x = spot.x * (256 - rest) / 256;
         spot.y = spot.y * (256 - rest) / 256;
-        spot.radius += is_dot ? (DOT_RADIUS - spot.radius) * rest / 256
+        spot.radius += is_dot ? (dot_radius - spot.radius) * rest / 256
                               : -(spot.radius * (rest * rest / 256) / 256);
     }
 
@@ -306,13 +350,16 @@ static void place(struct placed_ball *p, int32_t x, int32_t y, int32_t radius) {
 }
 
 /*
- * Places the balls. With four-way symmetry, that is every reflection that reaches the top left
- * quarter, the only one worked out.
+ * Places the balls. With symmetry, that is every reflection that reaches the part worked out: the
+ * top left quarter, or the top of the left screen if the picture covers both.
  */
 static size_t place_balls(const struct blob_view *view, uint32_t time_ms,
                           struct placed_ball *placed) {
-    const bool four_way = view->symmetry == BLOB_SYMMETRY_FOUR_WAY;
-    const int32_t middle_x = four_way ? (BLOB_W - 1) * 128 : BLOB_W * 128;
+    const bool mirrored = is_mirrored(view);
+    const int32_t middle_x = is_across(view) ? (BLOB_W * 2 + GAP - 1) * 128
+                             : mirrored      ? (BLOB_W - 1) * 128
+                                             : BLOB_W * 128;
+    const int32_t end_x = is_across(view) ? BLOB_W * 256 : middle_x;
     const int32_t middle_y = BLOB_TOP * 256 + HALF_HEIGHT;
     const int32_t apart = apart_share(view, time_ms);
     const int32_t rest = rest_share(view, time_ms);
@@ -327,13 +374,13 @@ static size_t place_balls(const struct blob_view *view, uint32_t time_ms,
             continue;
         }
 
-        const int across = four_way && b->reach_x ? 2 : 1;
-        const int along = four_way && b->reach_y ? 2 : 1;
+        const int across = mirrored && b->reach_x ? 2 : 1;
+        const int along = mirrored && b->reach_y ? 2 : 1;
         for (int n = 0; n < across * along; n++) {
             struct placed_ball *p = &placed[count];
             place(p, middle_x + (n % across ? -spot.x : spot.x),
                   middle_y + (n / across ? -spot.y : spot.y), spot.radius);
-            if (!four_way || (p->x - p->reach < middle_x && p->y - p->reach < middle_y)) {
+            if (!mirrored || (p->x - p->reach < end_x && p->y - p->reach < middle_y)) {
                 count++;
             }
         }
@@ -613,9 +660,8 @@ static int worked_out_columns(const struct blob_view *view) {
 }
 
 static void set_scene(const struct blob_view *view, uint32_t time_ms, struct scene *scene) {
-    const bool four_way = view->symmetry == BLOB_SYMMETRY_FOUR_WAY;
     const int last_row =
-        four_way ? (BLOB_TOP + BLOB_FLOOR) / 2 : MIN_OF(BLOB_FLOOR + 2, BLOB_H - 1);
+        is_mirrored(view) ? (BLOB_TOP + BLOB_FLOOR) / 2 : MIN_OF(BLOB_FLOOR + 2, BLOB_H - 1);
 
     scene->count = place_balls(view, time_ms, scene->placed);
     scene->rows = last_row - FIRST_ROW + 1;
@@ -648,7 +694,7 @@ static void draw_column(const struct blob_view *view, const struct scene *scene,
     }
     for (int w = 0; w * 32 < scene->rows; w++) {
         add_bits(column, reverse_bits(lit[w]), BLOB_H - 32 - FIRST_ROW - w * 32);
-        if (view->symmetry == BLOB_SYMMETRY_FOUR_WAY) {
+        if (is_mirrored(view)) {
             /* The panel reads upwards, so the reflection is the one that keeps its order. */
             add_bits(column, lit[w], BLOB_H - 1 - (BLOB_TOP + BLOB_FLOOR - FIRST_ROW) + w * 32);
         }
@@ -764,6 +810,10 @@ static uint32_t shifted_down(const uint32_t *column, int w, int by) {
 
 /* Which worked out column a column of the picture shows. */
 static int column_source(const struct blob_view *view, int x) {
+    if (is_across(view)) {
+        /* Both halves work out the left screen, and the right one shows its reflection. */
+        return view->central ? x : BLOB_W - 1 - x;
+    }
     return x < worked_out_columns(view) ? x : BLOB_W - 1 - x;
 }
 
