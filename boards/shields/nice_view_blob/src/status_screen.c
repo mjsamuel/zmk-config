@@ -21,6 +21,7 @@
 #include <zmk/usb.h>
 
 #include "blob_render.h"
+#include "blob_sync.h"
 
 LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 
@@ -40,8 +41,10 @@ LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 #include <zmk/split/bluetooth/peripheral.h>
 #endif
 
-/* Starts the halves at different points, so that they never show the same picture. */
-#define START_MS (IS_CENTRAL ? 97000 : 194000)
+#define SYNC IS_ENABLED(CONFIG_NICE_VIEW_BLOB_SYNC)
+
+/* Unless they are in step, starts the halves at different points, so that they never look alike. */
+#define START_MS (IS_CENTRAL || SYNC ? 97000 : 194000)
 
 /* Everything below is only touched from the display work queue. */
 static struct blob_view view = {
@@ -52,6 +55,7 @@ static struct blob_view view = {
     .symmetry = IS_ENABLED(CONFIG_NICE_VIEW_BLOB_SYMMETRY_FOUR_WAY) ? BLOB_SYMMETRY_FOUR_WAY
                                                                     : BLOB_SYMMETRY_NONE,
     .link = BLOB_LINK_LOST,
+    .status_link = BLOB_LINK_LOST,
     .motion.apart_from = 256,
     .battery_size = IS_ENABLED(CONFIG_NICE_VIEW_BLOB_BATTERY_SIZE),
     .kick_percent = IS_ENABLED(CONFIG_NICE_VIEW_BLOB_TYPING_STRONG)   ? 100
@@ -161,6 +165,10 @@ static K_WORK_DELAYABLE_DEFINE(animate_work, animate);
 
 static void refresh(void);
 
+#if SYNC && !IS_CENTRAL
+static void count_silence(uint32_t ms);
+#endif
+
 /* Leaves the blobs where they are, once everything has been drawn. */
 static void stop_moving(void) {
     moving = false;
@@ -181,6 +189,9 @@ static void animate(struct k_work *work) {
 
     view.time_ms += step;
     blob_advance(&view, step, &film);
+#if SYNC && !IS_CENTRAL
+    count_silence(step);
+#endif
 
     if (view.resting) {
         if (melt_left_ms > step) {
@@ -229,6 +240,182 @@ static void refresh(void) { k_work_submit_to_queue(zmk_display_work_q(), &status
 
 #if CONFIG_NICE_VIEW_BLOB_FPS > 0
 
+static bool active; /* Whether the blobs should be moving, or else be on their way to rest. */
+
+static void set_active(bool now_active) {
+    active = now_active;
+    if (IS_ENABLED(CONFIG_NICE_VIEW_BLOB_IDLE_DOT)) {
+        blob_set_resting(&view, !active);
+        melt_left_ms = BLOB_MELT_MS;
+    }
+    if (active && !moving) {
+        moving = true;
+        k_work_schedule_for_queue(zmk_display_work_q(), &animate_work, K_MSEC(FRAME_MS));
+    } else if (!active && moving && !view.resting) {
+        stop_moving();
+    }
+}
+
+#endif
+
+/**
+ * Keeping the halves in step
+ *
+ * The central half says where its blobs are and what they show, and the peripheral takes that over.
+ * Everything else follows from the time, so a message is only needed when something changes. While
+ * the blobs move, one is also sent every so often, because the two clocks run slightly apart.
+ *
+ * The peripheral only listens every so often to save power, 232 ms apart with ZMK's defaults. That
+ * is how late a message can be, and nothing tells how late it was.
+ **/
+
+#if SYNC && IS_CENTRAL
+
+#define SYNC_PERIOD_MS 30000
+
+/*
+ * The shortest time between two messages. By then the last one has arrived, so that at most one is
+ * ever waiting for the peripheral, and the radio's other buffers stay free for keys.
+ */
+#define SYNC_GAP_MS 250
+
+/* From connecting until the peripheral can be expected to take messages. */
+#define SYNC_SETTLE_MS 3000
+
+static struct blob_sync_message sent;
+static int64_t sent_at = -SYNC_GAP_MS;
+
+static struct blob_sync_message sync_message(void) {
+    return (struct blob_sync_message){
+        .time_ms = view.time_ms,
+        .seed = view.seed,
+        .battery = view.battery,
+        .link = view.link == BLOB_LINK_USB ? BLOB_LINK_CONNECTED : view.link,
+        .active = active,
+    };
+}
+
+static void send_sync(struct k_work *work);
+static K_WORK_DELAYABLE_DEFINE(sync_work, send_sync);
+
+static void send_sync(struct k_work *work) {
+    sent = sync_message();
+    sent_at = k_uptime_get();
+    blob_sync_send(&sent);
+    if (active) {
+        k_work_schedule_for_queue(zmk_display_work_q(), &sync_work, K_MSEC(SYNC_PERIOD_MS));
+    }
+}
+
+static void send_sync_soon(void) {
+    const int64_t wait = sent_at + SYNC_GAP_MS - k_uptime_get();
+    k_work_reschedule_for_queue(zmk_display_work_q(), &sync_work, K_MSEC(MAX(wait, 0)));
+}
+
+/* Tells the peripheral if there is anything new. */
+static void share(void) {
+    const struct blob_sync_message now = sync_message();
+
+    if (now.seed != sent.seed || now.battery != sent.battery || now.link != sent.link ||
+        now.active != sent.active) {
+        send_sync_soon();
+    }
+}
+
+static void greet(struct k_work *work) { send_sync_soon(); }
+
+static K_WORK_DELAYABLE_DEFINE(greet_work, greet);
+
+void blob_sync_connected(void) {
+    k_work_reschedule_for_queue(zmk_display_work_q(), &greet_work, K_MSEC(SYNC_SETTLE_MS));
+}
+
+#else
+
+static void share(void) {}
+
+#endif
+
+#if SYNC && !IS_CENTRAL
+
+/* A message can be this late, so being ahead of it by less doesn't mean being ahead. */
+#define SYNC_LATE_MS 250
+
+/* Three messages missed in a row. */
+#define SYNC_SILENCE_MS 95000
+
+K_MSGQ_DEFINE(sync_msgq, sizeof(struct blob_sync_message), 1, 4);
+
+static bool following;      /* Showing what the central half does, rather than its own state. */
+static bool own_active;     /* Whether this half's own keys are in use. */
+static uint32_t silence_ms; /* Spent moving since the last message. */
+
+static void stop_following(void) {
+    if (!following) {
+        return;
+    }
+    following = false;
+    blob_set_link(&view, view.status_link);
+    blob_set_battery(&view, view.status_battery);
+    blob_set_seed(&view, 0);
+    set_active(own_active);
+}
+
+/* Without this, a lost message could keep the blobs moving and drain the battery. */
+static void count_silence(uint32_t ms) {
+    silence_ms += ms;
+    if (silence_ms > SYNC_SILENCE_MS) {
+        stop_following();
+    }
+}
+
+static void follow(struct k_work *work) {
+    struct blob_sync_message message;
+
+    if (k_msgq_get(&sync_msgq, &message, K_NO_WAIT) || view.status_link != BLOB_LINK_CONNECTED) {
+        return;
+    }
+    following = true;
+    silence_ms = 0;
+
+    /* Once the central half's blobs stop, so does its clock, and then the time is exact. */
+    const int32_t ahead = view.time_ms - message.time_ms;
+    if (ahead < 0 || ahead > (message.active ? SYNC_LATE_MS : 0)) {
+        blob_set_time(&view, message.time_ms);
+    }
+    blob_set_seed(&view, message.seed);
+    blob_set_battery(&view, message.battery);
+    blob_set_link(&view, message.link);
+    if (message.active != active) {
+        set_active(message.active);
+    }
+    if (!moving) {
+        refresh();
+    }
+}
+
+static K_WORK_DEFINE(follow_work, follow);
+
+/* Runs on a Bluetooth thread. Only the latest message matters. */
+void blob_sync_received(const struct blob_sync_message *message) {
+    if (!zmk_display_is_initialized()) {
+        return;
+    }
+    while (k_msgq_put(&sync_msgq, message, K_NO_WAIT)) {
+        k_msgq_purge(&sync_msgq);
+    }
+    k_work_submit_to_queue(zmk_display_work_q(), &follow_work);
+}
+
+#else
+
+#define following false
+static void stop_following(void) {}
+
+#endif
+
+#if CONFIG_NICE_VIEW_BLOB_FPS > 0
+
 struct activity_state {
     bool active;
 };
@@ -238,16 +425,14 @@ static struct activity_state activity_get_state(const zmk_event_t *eh) {
 }
 
 static void activity_update_cb(struct activity_state state) {
-    if (IS_ENABLED(CONFIG_NICE_VIEW_BLOB_IDLE_DOT)) {
-        blob_set_resting(&view, !state.active);
-        melt_left_ms = BLOB_MELT_MS;
+#if SYNC && !IS_CENTRAL
+    own_active = state.active;
+#endif
+    /* Its own keys wake a half at once, but the other half's keys can keep it from resting. */
+    if (state.active || !following) {
+        set_active(state.active);
     }
-    if (state.active && !moving) {
-        moving = true;
-        k_work_schedule_for_queue(zmk_display_work_q(), &animate_work, K_MSEC(FRAME_MS));
-    } else if (!state.active && moving && !view.resting) {
-        stop_moving();
-    }
+    share();
 }
 
 ZMK_DISPLAY_WIDGET_LISTENER(blob_activity, struct activity_state, activity_update_cb,
@@ -303,11 +488,12 @@ static struct battery_state battery_get_state(const zmk_event_t *eh) {
 }
 
 static void battery_update_cb(struct battery_state state) {
-    if (view.battery_size && view.battery != state.level) {
-        view.version++;
-    }
-    view.battery = state.level;
+    view.status_battery = state.level;
     view.powered = state.powered;
+    if (!following) {
+        blob_set_battery(&view, state.level);
+    }
+    share();
     refresh();
 }
 
@@ -350,8 +536,15 @@ static struct link_state link_get_state(const zmk_event_t *eh) {
 }
 
 static void link_update_cb(struct link_state state) {
-    blob_set_link(&view, state.link);
+    view.status_link = state.link;
     view.profile = state.profile;
+    if (state.link != BLOB_LINK_CONNECTED) {
+        stop_following();
+    }
+    if (!following) {
+        blob_set_link(&view, state.link);
+    }
+    share();
     refresh();
 }
 
@@ -401,6 +594,7 @@ static void layer_update_cb(struct layer_state state) {
     memcpy(word, state.name, sizeof(word));
     view.word = word[0] ? word : NULL;
     blob_set_seed(&view, state.seed);
+    share();
     refresh();
 }
 

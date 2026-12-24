@@ -56,17 +56,19 @@ struct blob_view {
     bool central;
     enum blob_style style;
     enum blob_symmetry symmetry;
-    enum blob_link link;  /* Change with blob_set_link(). */
-    uint8_t profile;      /* Active Bluetooth profile, 0 to 4. Central half only. */
-    uint8_t battery;      /* Percent. */
-    bool battery_size;    /* Shrink the blobs as the battery empties. */
-    bool powered;         /* On USB power, which hides the low battery warning. */
-    uint8_t modifiers;    /* Held ones. Central half only. */
-    uint8_t kick_percent; /* How far a key knocks the blobs. 0 for not at all. */
-    const char *word;     /* Layer name, or NULL for none. */
-    uint32_t time_ms;     /* Position along the blobs' paths. */
-    uint32_t seed;        /* Picks an arrangement. Change with blob_set_seed(). */
-    bool resting;         /* Converged into one dot. Change with blob_set_resting(). */
+    enum blob_link link; /* What the blobs show. Change with blob_set_link(). */
+    uint8_t battery;     /* What the blobs show, in percent. Change with blob_set_battery(). */
+    bool battery_size;   /* Shrink the blobs as the battery empties. */
+    enum blob_link status_link; /* What the top row shows. */
+    uint8_t status_battery;     /* The same, in percent. */
+    uint8_t profile;            /* Active Bluetooth profile, 0 to 4. Central half only. */
+    bool powered;               /* On USB power, which hides the low battery warning. */
+    uint8_t modifiers;          /* Held ones. Central half only. */
+    uint8_t kick_percent;       /* How far a key knocks the blobs. 0 for not at all. */
+    const char *word;           /* Layer name, or NULL for none. */
+    uint32_t time_ms;           /* Position along the blobs' paths. Jump with blob_set_time(). */
+    uint32_t seed;              /* Picks an arrangement. Change with blob_set_seed(). */
+    bool resting;               /* Converged into one dot. Change with blob_set_resting(). */
     struct blob_motion motion;
     uint32_t version; /* Goes up when frames worked out ahead no longer hold. */
 };
@@ -79,6 +81,12 @@ void blob_set_seed(struct blob_view *view, uint32_t seed);
 
 /* Has the blobs come apart or snap together. */
 void blob_set_link(struct blob_view *view, enum blob_link link);
+
+/* Sets how full a battery the blobs show. */
+void blob_set_battery(struct blob_view *view, uint8_t battery);
+
+/* Moves the blobs to another point on their paths. They glide there if it would show. */
+void blob_set_time(struct blob_view *view, uint32_t time_ms);
 
 /* Has the blobs converge into one dot, which takes BLOB_MELT_MS, or burst apart again. */
 #define BLOB_MELT_MS 1300
