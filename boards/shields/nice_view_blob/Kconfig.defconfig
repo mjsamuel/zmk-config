@@ -63,6 +63,40 @@ config NICE_VIEW_BLOB_STYLE_HALO
 
 endchoice
 
+choice NICE_VIEW_BLOB_TYPING
+    prompt "How the blobs react to typing"
+    default NICE_VIEW_BLOB_TYPING_GENTLE
+
+config NICE_VIEW_BLOB_TYPING_OFF
+    bool "Not at all"
+
+config NICE_VIEW_BLOB_TYPING_GENTLE
+    bool "Each key nudges them"
+
+config NICE_VIEW_BLOB_TYPING_STRONG
+    bool "Each key knocks them apart"
+
+endchoice
+
+config NICE_VIEW_BLOB_BATTERY_SIZE
+    bool "Shrink the blobs as the battery empties"
+    default y
+
+config NICE_VIEW_BLOB_IDLE_DOT
+    bool "Converge into one dot when idle"
+    default y
+    help
+      When ZMK goes idle, the blobs melt into one dot before they stand still.
+      Otherwise they freeze where they are.
+
+config NICE_VIEW_BLOB_LAYER_SEEDS
+    bool "Give each layer its own arrangement of blobs"
+    default y
+
+config NICE_VIEW_BLOB_MODIFIERS
+    bool "Show held modifiers"
+    default y
+
 config NICE_VIEW_BLOB_LIGHT
     bool "Dark blobs on a light background"
 

@@ -1,16 +1,23 @@
 # nice!view blob
 
-A quiet status screen for the nice!view: slow metaballs, with battery and connection in one thin row.
+A quiet status screen for the nice!view: slow metaballs that react to what you do, with battery and
+connection in one thin row.
 
 |              | Central half (left)                                        | Peripheral half (right)          |
 | ------------ | ---------------------------------------------------------- | -------------------------------- |
 | Battery      | Icon. A number takes its place at 20% or less.             | The same, for its own battery    |
 | Connection   | Five profile dots, big for the active one. A plug on USB.  | One dot for the link to the left |
-| Disconnected | The dot goes hollow and the blobs come apart.              | The same                         |
-| Layer        | Its name, except on the base layer                         | None                             |
+| Disconnected | The dot goes hollow and the blobs come apart. They pulse while waiting to pair, and snap together once connected. | They come apart when the left half is out of reach |
+| Typing       | Each of its own keys nudges the blobs                      | The same                         |
+| Layer        | Its name, and its own arrangement of blobs                 | None                             |
+| Modifiers    | An icon for each one held                                  | None                             |
 
-The blobs freeze when ZMK goes idle, 30 seconds after the last key by default
-(`CONFIG_ZMK_IDLE_TIMEOUT`), and drift again on the next one.
+The blobs also shrink as the battery empties, down to about half their size. Names and icons are
+drawn over them, with a dark edge.
+
+When ZMK goes idle, 30 seconds after the last key by default (`CONFIG_ZMK_IDLE_TIMEOUT`), the blobs
+converge into one dot and stand still. The next key bursts them apart. The right half only knows its
+own keys, so it can rest while you type on the left.
 
 ## Use
 
@@ -46,6 +53,13 @@ The blobs are drawn straight to the panel, past LVGL:
 | `CONFIG_NICE_VIEW_BLOB_STYLE_SOLID`       | bool | y       | Solid blobs. Set only one of the three styles.                                                             |
 | `CONFIG_NICE_VIEW_BLOB_STYLE_OUTLINE`     | bool | n       | Outlines only.                                                                                             |
 | `CONFIG_NICE_VIEW_BLOB_STYLE_HALO`        | bool | n       | Solid blobs with a dithered halo.                                                                          |
+| `CONFIG_NICE_VIEW_BLOB_TYPING_GENTLE`     | bool | y       | Each key nudges the blobs. Set only one of the three.                                                      |
+| `CONFIG_NICE_VIEW_BLOB_TYPING_STRONG`     | bool | n       | Each key knocks the blobs apart.                                                                           |
+| `CONFIG_NICE_VIEW_BLOB_TYPING_OFF`        | bool | n       | Keys leave the blobs alone.                                                                                |
+| `CONFIG_NICE_VIEW_BLOB_BATTERY_SIZE`      | bool | y       | Shrinks the blobs as the battery empties.                                                                  |
+| `CONFIG_NICE_VIEW_BLOB_LAYER_SEEDS`       | bool | y       | Gives each layer its own arrangement of blobs.                                                             |
+| `CONFIG_NICE_VIEW_BLOB_MODIFIERS`         | bool | y       | Shows held modifiers.                                                                                      |
+| `CONFIG_NICE_VIEW_BLOB_IDLE_DOT`          | bool | y       | Converges into one dot when idle. Otherwise the blobs freeze where they are.                               |
 | `CONFIG_NICE_VIEW_BLOB_LIGHT`             | bool | n       | Dark blobs on a light background.                                                                          |
 
 Settings in `config/urchin.conf` apply to both halves. To set them for one half, add
