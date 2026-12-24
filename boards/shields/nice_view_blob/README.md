@@ -8,7 +8,7 @@ connection in one thin row.
 | Battery      | Icon. A number takes its place at 20% or less.             | The same, for its own battery    |
 | Connection   | Five profile dots, big for the active one. A plug on USB.  | One dot for the link to the left |
 | Disconnected | The dot goes hollow and the blobs come apart. They pulse while waiting to pair, and snap together once connected. | They come apart when the left half is out of reach |
-| Typing       | Each of its own keys nudges the blobs                      | The same                         |
+| Typing       | Off by default. Can nudge the blobs on each of its own keys | The same                         |
 | Layer        | Its name, and its own arrangement of blobs                 | None                             |
 | Modifiers    | An icon for each one held                                  | None                             |
 
@@ -53,9 +53,9 @@ The blobs are drawn straight to the panel, past LVGL:
 | `CONFIG_NICE_VIEW_BLOB_STYLE_SOLID`       | bool | y       | Solid blobs. Set only one of the three styles.                                                             |
 | `CONFIG_NICE_VIEW_BLOB_STYLE_OUTLINE`     | bool | n       | Outlines only.                                                                                             |
 | `CONFIG_NICE_VIEW_BLOB_STYLE_HALO`        | bool | n       | Solid blobs with a dithered halo.                                                                          |
-| `CONFIG_NICE_VIEW_BLOB_TYPING_GENTLE`     | bool | y       | Each key nudges the blobs. Set only one of the three.                                                      |
+| `CONFIG_NICE_VIEW_BLOB_TYPING_GENTLE`     | bool | n       | Each key nudges the blobs. Set only one of the three.                                                      |
 | `CONFIG_NICE_VIEW_BLOB_TYPING_STRONG`     | bool | n       | Each key knocks the blobs apart.                                                                           |
-| `CONFIG_NICE_VIEW_BLOB_TYPING_OFF`        | bool | n       | Keys leave the blobs alone.                                                                                |
+| `CONFIG_NICE_VIEW_BLOB_TYPING_OFF`        | bool | y       | Keys leave the blobs alone.                                                                                |
 | `CONFIG_NICE_VIEW_BLOB_BATTERY_SIZE`      | bool | y       | Shrinks the blobs as the battery empties.                                                                  |
 | `CONFIG_NICE_VIEW_BLOB_LAYER_SEEDS`       | bool | y       | Gives each layer its own arrangement of blobs.                                                             |
 | `CONFIG_NICE_VIEW_BLOB_MODIFIERS`         | bool | y       | Shows held modifiers.                                                                                      |
