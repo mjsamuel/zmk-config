@@ -62,7 +62,7 @@ struct blob_view {
     enum blob_link status_link; /* What the top row shows. */
     uint8_t status_battery;     /* The same, in percent. */
     uint8_t profile;            /* Active Bluetooth profile, 0 to 4. Central half only. */
-    bool powered;               /* On USB power, which hides the low battery warning. */
+    bool powered;               /* On USB power, which puts a bolt in the battery. */
     uint8_t modifiers;          /* Held ones. Central half only. */
     uint8_t kick_percent;       /* How far a key knocks the blobs. 0 for not at all. */
     const char *word;           /* Layer name, or NULL for none. */

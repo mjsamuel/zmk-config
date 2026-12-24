@@ -6,7 +6,8 @@ connection in one thin row.
 |              | Central half (left)                                        | Peripheral half (right)          |
 | ------------ | ---------------------------------------------------------- | -------------------------------- |
 | Battery      | Icon. A number takes its place at 20% or less.             | The same, for its own battery    |
-| Connection   | Five profile dots, big for the active one. A plug on USB.  | One dot for the link to the left |
+| Plugged in   | A bolt in the battery, in place of its level               | The same, for its own cable      |
+| Connection   | Five profile dots, big for the active one. None on USB.    | One dot for the link to the left |
 | Disconnected | The dot goes hollow and the blobs come apart. They pulse while waiting to pair, and snap together once connected. | They come apart when the left half is out of reach |
 | Typing       | Off by default. Can nudge the blobs on each of its own keys | The same                         |
 | Layer        | Its name, and its own arrangement of blobs                 | None                             |

@@ -9,6 +9,10 @@
 #define BIG_H 10
 #define SMALL_W 5
 #define SMALL_H 7
+#define BOLT_W 7
+#define BOLT_H 8
+
+static const uint8_t bolt_glyph[BOLT_H] = {0x08, 0x18, 0x38, 0x7e, 0xfc, 0x38, 0x30, 0x20};
 
 struct big_glyph {
     char c;

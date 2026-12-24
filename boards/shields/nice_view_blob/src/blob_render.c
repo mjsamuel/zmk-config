@@ -878,9 +878,14 @@ static void draw_battery(blob_picture picture, const struct blob_view *view) {
 
     const int x = view->central ? 3 : 45;
     fill(picture, x, 4, 18, 9, true);
-    fill(picture, x + 1, 5, 16, 7, false);
     fill(picture, x + 18, 7, 2, 3, true);
     clip_corners(picture, x, 4, 18, 9);
+    if (view->powered) {
+        /* A bolt in place of the level, which reads too high while charging. */
+        draw_glyph(picture, x + 5, 4, bolt_glyph, BOLT_W, BOLT_H, false);
+        return;
+    }
+    fill(picture, x + 1, 5, 16, 7, false);
     fill(picture, x + 2, 6, MAX_OF((14 * level + 50) / 100, 1), 5, true);
 }
 
@@ -904,13 +909,7 @@ static void draw_link(blob_picture picture, const struct blob_view *view) {
     }
 
     if (view->status_link == BLOB_LINK_USB) {
-        /* A plug: cable, body, then two prongs. */
-        fill(picture, 43, 8, 5, 1, true);
-        fill(picture, 48, 5, 10, 7, true);
-        fill(picture, 58, 6, 7, 1, true);
-        fill(picture, 58, 7, 2, 3, true);
-        fill(picture, 58, 10, 7, 1, true);
-        return;
+        return; /* No Bluetooth in use, and the battery already shows the cable. */
     }
 
     int x = 36;
