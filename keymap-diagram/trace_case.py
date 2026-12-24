@@ -1,4 +1,4 @@
-"""Traces misc/case into case.json. Only needed again if the case changes.
+"""Traces hardware/case into case.json. Only needed again if the case changes.
 
 Needs shapely. Everything is in millimetres on the left half, seen from above with y going down.
 """
@@ -12,7 +12,7 @@ from shapely.geometry import Polygon, box
 from shapely.ops import unary_union
 
 HERE = Path(__file__).parent
-CASE = HERE.parent / "misc" / "case"
+CASE = HERE.parent / "hardware" / "case"
 
 # Moves the bottom half of the case onto the top half, which was exported somewhere else.
 BOTTOM_TO_TOP = (-165, 148.89)

@@ -26,7 +26,7 @@ from fontTools.ttLib import TTFont
 HERE = Path(__file__).parent
 ROOT = HERE.parent
 KEYMAP = ROOT / "config" / "urchin.keymap"
-SCREEN_CODE = ROOT / "boards" / "shields" / "nice_view_blob" / "src"
+SCREEN_CODE = ROOT / "modules" / "nice-view-blob" / "boards" / "shields" / "nice_view_blob" / "src"
 README = ROOT / "README.md"
 IMAGES = HERE / "images"
 

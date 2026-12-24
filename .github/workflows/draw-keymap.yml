@@ -9,7 +9,7 @@ on:
       - "config/*.keymap"
       - "config/*.dtsi"
       - "keymap-diagram/**"
-      - "boards/shields/nice_view_blob/src/blob_*"
+      - "modules/nice-view-blob/boards/shields/nice_view_blob/src/blob_*"
       - ".github/workflows/draw-keymap.yml"
 
 concurrency:
