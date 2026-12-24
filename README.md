@@ -30,3 +30,14 @@ Keyboard layout for my [urchin](https://github.com/duckyb/urchin):
 </picture>
 </p>
 <!-- /keymap -->
+
+## What's where
+
+| Path                                                 | What it is                                                    |
+| ---------------------------------------------------- | ------------------------------------------------------------- |
+| [`config/`](./config)                                | The keymap, settings and ZMK version                          |
+| [`build.yaml`](./build.yaml)                         | Which firmware files to build                                 |
+| [`modules/nice-view-blob/`](./modules/nice-view-blob) | The blob display for the nice!view                           |
+| [`zephyr/`](./zephyr)                                | Tells ZMK where to find that display                          |
+| [`keymap-diagram/`](./keymap-diagram)                | Draws the pictures above. A workflow runs it after each push  |
+| [`hardware/`](./hardware)                            | Files to 3D print: the case, the keycaps and the screen cover |
