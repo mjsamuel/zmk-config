@@ -1,8 +1,9 @@
 """Draws each layer of the keymap as the keyboard itself, into images/ and the README.
 
 keymap-drawer reads the keymap, and everything from there on is ours. The shape of the case comes
-from case.json, and the screens from the nice!view's own drawing code. Text is drawn as outlines,
-because an image in a README can't load a font.
+from case.json, and the screens from the nice!view's own drawing code. On the first layer the
+screens move, with an animation inside the image itself, as an image in a README can't run a script.
+Text is drawn as outlines, because such an image can't load a font either.
 
 The draw-keymap workflow runs this after a push. To run it yourself, with a C compiler installed:
 
@@ -243,29 +244,24 @@ def box(x, y, width, height, radius, fill, extra=""):
 
 
 def build_screens(layers):
-    """The picture on each half's screen for each layer, as rows of 0 and 1."""
+    """The picture on each half's screen for each layer, and the film. Pictures are rows of 0 and 1."""
     with tempfile.TemporaryDirectory() as folder:
         program = Path(folder) / "screen"
         code = [HERE / "screen.c", SCREEN_CODE / "blob_render.c"]
         subprocess.run(["cc", "-std=gnu11", "-O1", f"-I{SCREEN_CODE}", *code, "-o", program], check=True)
-        return [
-            [
-                subprocess.run([program, half, str(i), name], check=True, stdout=subprocess.PIPE, text=True).stdout.split()
-                for half in ("left", "right")
-            ]
-            for i, name in enumerate(layers)
-        ]
+
+        def run(*arguments):
+            result = subprocess.run([program, *arguments], check=True, stdout=subprocess.PIPE, text=True)
+            return [picture.split() for picture in result.stdout.strip().split("\n\n")]
+
+        screens = [[run(half, str(i), name)[0] for half in ("left", "right")] for i, name in enumerate(layers)]
+        return screens, run("film")
 
 
-def draw_screen(rows, side):
-    bay = [x for x, _ in CASE["bay"]]
-    x, top = place((min(bay) + max(bay)) / 2, -17.5, side)
-    pixel = 25.2 / 160 * SCALE * 1.2  # A little larger than life, to be readable.
-    width, height = len(rows[0]) * pixel, len(rows) * pixel
-
-    # Runs of lit pixels, joined with the same run in the rows below.
+def trace(rows, down=0):
+    """The lit pixels as a path, in which a run of them is joined with the same run in the rows below."""
     path, running = "", {}
-    for y, row in enumerate([*rows, ""]):
+    for y, row in enumerate([*rows, ""], down):
         runs = {match.span() for match in re.finditer("1+", row)}
         for run in sorted(running.keys() - runs):
             start, end = run
@@ -273,9 +269,59 @@ def draw_screen(rows, side):
             path += f"M{start} {first}h{end - start}v{y - first}h{start - end}z"
         for run in runs - running.keys():
             running[run] = y
+    return path
+
+
+# The blobs are the same upside down, so the film only holds their top half: these rows, counted down
+# to the one in the middle. The right screen shows the left one's reflection.
+FILM_TOP, FILM_MIDDLE = 16, 87
+FILM_ROWS = FILM_MIDDLE + 1 - FILM_TOP
+FILM_PITCH = FILM_ROWS + 8  # From one frame to the next, so that none shows at the edge of another.
+FILM_STILL = 50  # The frame to show to people who prefer less motion.
+FILM_FRAME_MS = 83  # As in screen.c.
+
+
+def draw_film(frames):
+    """All frames below each other in one shape, and the style that moves it along behind a window."""
+    for frame in frames:
+        blobs = frame[FILM_TOP : 2 * FILM_MIDDLE + 1 - FILM_TOP]
+        if blobs != blobs[::-1] or "1" in "".join(frame[:FILM_TOP]):
+            raise SystemExit("The blobs are no longer the same upside down, which the moving screens rely on")
+    if frames[0] != frames[-1]:
+        raise SystemExit("The film doesn't end as it starts, so it would jump")
+    path = "".join(
+        trace(frame[FILM_TOP : FILM_MIDDLE + 1], FILM_TOP + i * FILM_PITCH) for i, frame in enumerate(frames)
+    )
+    return (
+        "<style>"
+        f".film{{animation:film {len(frames) * FILM_FRAME_MS}ms steps({len(frames)}) infinite}}"
+        f"@keyframes film{{to{{transform:translateY(-{len(frames) * FILM_PITCH}px)}}}}"
+        "@media (prefers-reduced-motion:reduce){"
+        f".film{{animation:none;transform:translateY(-{FILM_STILL * FILM_PITCH}px)}}}}"
+        "</style>"
+        f'<defs><clipPath id="window"><rect y="{FILM_TOP}" width="{len(frames[0][0])}" height="{FILM_ROWS}"/></clipPath>'
+        f'<path id="film" d="{path}"/></defs>'
+    )
+
+
+def show_film(width, side):
+    half = '<g clip-path="url(#window)"><use href="#film" class="film"/></g>'
+    both = f'{half}<g transform="matrix(1 0 0 -1 0 {2 * FILM_MIDDLE + 1})">{half}</g>'
+    return both if side < 0 else f'<g transform="matrix(-1 0 0 1 {width} 0)">{both}</g>'
+
+
+def draw_screen(rows, side, moving):
+    bay = [x for x, _ in CASE["bay"]]
+    x, top = place((min(bay) + max(bay)) / 2, -17.5, side)
+    pixel = 25.2 / 160 * SCALE * 1.2  # A little larger than life, to be readable.
+    width, height = len(rows[0]) * pixel, len(rows) * pixel
+    # A moving screen only has its top row from the still picture.
+    picture = f'<path d="{trace(rows[:FILM_TOP] if moving else rows)}"/>'
+    if moving:
+        picture += show_film(len(rows[0]), side)
     return box(x, top + height / 2, width + 9, height + 9, 3, "#000000", ' stroke="#3b434d"') + (
-        f'<path d="{path}" transform="translate({number(x - width / 2)} {number(top)}) '
-        f'scale({pixel:.4f})" fill="#e9eef0"/>'
+        f'<g transform="translate({number(x - width / 2)} {number(top)}) '
+        f'scale({pixel:.4f})" fill="#e9eef0">{picture}</g>'
     )
 
 
@@ -311,16 +357,16 @@ def draw_combo(combo, theme):
     )
 
 
-def draw_layer(name, keymap, screens, theme):
+def draw_layer(name, keymap, screens, film, theme):
     layers = keymap["layers"]
     base = next(iter(layers.values()))
-    drawing = ""
+    drawing = draw_film(film) if film else ""
     for side, rows in zip((-1, 1), screens):
         drawing += shape(CASE["outline"], side, theme["case"], f' stroke="{theme["edge"]}" stroke-width="1.5"')
         drawing += shape(CASE["bay"], side, theme["board"], f' stroke="{theme["board_edge"]}"')
         for well in CASE["wells"]:
             drawing += shape(well, side, theme["well"])
-        drawing += draw_screen(rows, side)
+        drawing += draw_screen(rows, side, bool(film))
     for (x, y, turn), key, base_key in zip(KEYS, layers[name], base):
         rotate = f" rotate({turn})" if turn else ""
         drawing += f'<g transform="translate({number(x)} {number(y)}){rotate}">{draw_key(key, base_key, theme)}</g>'
@@ -345,9 +391,12 @@ def main():
     for old in IMAGES.glob("*.svg"):
         old.unlink()
     pictures = []
-    for name, screens in zip(layers, build_screens(layers)):
+    all_screens, film = build_screens(layers)
+    for i, (name, screens) in enumerate(zip(layers, all_screens)):
+        # Four moving keyboards on one page would be too much.
+        moving = None if i else film
         for theme, colours in THEMES.items():
-            (IMAGES / f"{files[name]}-{theme}.svg").write_text(draw_layer(name, keymap, screens, colours))
+            (IMAGES / f"{files[name]}-{theme}.svg").write_text(draw_layer(name, keymap, screens, moving, colours))
         source = f"./{(IMAGES / files[name]).relative_to(ROOT).as_posix()}"
         pictures.append(
             f'<p>\n<picture>\n  <source media="(prefers-color-scheme: dark)" srcset="{source}-dark.svg">\n'
