@@ -11,7 +11,10 @@
 #define MAX_OF(a, b) ((a) > (b) ? (a) : (b))
 
 #define BLOB_TOP 18
+#define BLOB_FLOOR 156 /* Lowest row the blobs may use. */
 #define WORD_TOP 146
+#define ICON_TOP 147
+#define ICON_TOP_WITH_WORD 133
 #define LOW_BATTERY 20
 
 /*
@@ -44,18 +47,13 @@ static const struct ball free_balls[] = {
 
 /* Each is drawn with its reflections. One that never leaves a mirror line has none across it. */
 static const struct ball four_way_balls[] = {
-    {2048, 72, 46, 79000, 97000, 6258, 14603},
-    {1664, 95, 80, 89000, 107000, 27119, 37549},
-    {1152, 90, 97, 101000, 83000, 47980, 4172},
-    {2048, 0, 0, 79000, 73000, 0, 0},
+    {2048, 72, 46, 79000, 97000, 6258, 14603},  {1664, 95, 80, 89000, 107000, 27119, 37549},
+    {1152, 90, 97, 101000, 83000, 47980, 4172}, {2048, 0, 0, 79000, 73000, 0, 0},
     {1536, 0, 72, 79000, 103000, 0, 22947},
 };
 
-/* The same while disconnected: two balls that each keep to one spot, and their reflections. */
-static const struct ball four_way_lost_balls[] = {
-    {1792, 0, 0, 71000, 89000, 4172, 11473},
-    {1536, 0, 0, 83000, 101000, 23990, 40678},
-};
+_Static_assert(COUNT(free_balls) <= BLOB_MAX_BALLS && COUNT(four_way_balls) <= BLOB_MAX_BALLS,
+               "Not enough room for the balls");
 
 struct placed_ball {
     int32_t x, y;         /* 1/256 pixel */
@@ -65,17 +63,17 @@ struct placed_ball {
 };
 
 #define MAX_PLACED (COUNT(four_way_balls) * 4)
+#define HALF_HEIGHT ((BLOB_FLOOR - BLOB_TOP) * 128)
 
 /* The first row blobs may touch: merging balls can bulge a little past BLOB_TOP. */
 #define FIRST_ROW (BLOB_TOP - 2)
 
 static const int16_t quarter_sine[] = {
-    0,     804,   1608,  2410,  3212,  4011,  4808,  5602,  6393,  7179,  7962,
-    8739,  9512,  10278, 11039, 11793, 12539, 13279, 14010, 14732, 15446, 16151,
-    16846, 17530, 18204, 18868, 19519, 20159, 20787, 21403, 22005, 22594, 23170,
-    23731, 24279, 24811, 25329, 25832, 26319, 26790, 27245, 27683, 28105, 28510,
-    28898, 29268, 29621, 29956, 30273, 30571, 30852, 31113, 31356, 31580, 31785,
-    31971, 32137, 32285, 32412, 32521, 32609, 32678, 32728, 32757, 32767,
+    0,     804,   1608,  2410,  3212,  4011,  4808,  5602,  6393,  7179,  7962,  8739,  9512,
+    10278, 11039, 11793, 12539, 13279, 14010, 14732, 15446, 16151, 16846, 17530, 18204, 18868,
+    19519, 20159, 20787, 21403, 22005, 22594, 23170, 23731, 24279, 24811, 25329, 25832, 26319,
+    26790, 27245, 27683, 28105, 28510, 28898, 29268, 29621, 29956, 30273, 30571, 30852, 31113,
+    31356, 31580, 31785, 31971, 32137, 32285, 32412, 32521, 32609, 32678, 32728, 32757, 32767,
 };
 
 /* Sine of an angle in 1/65536 turn, scaled to +-32767. */
@@ -105,6 +103,200 @@ static int32_t drift(uint32_t time_ms, uint32_t period, uint32_t fast_percent, u
     return (slow * 4 + fast) / 5;
 }
 
+/**
+ * Movements on top of the drift. Each is worked out from when it started and nothing else, so that
+ * frames can still be drawn ahead of time. Shares are in 1/256.
+ **/
+
+#define KICK_MS 650
+#define KICK_RISE_MS 78
+#define GLIDE_MS 500
+#define JOIN_MS 450
+#define PART_MS 800
+#define PULSE_MS 1250
+#define BURST_MS 600
+#define DOT_RADIUS (15 * 256)
+
+/* Turns an even share into one that starts and ends slowly. */
+static int32_t smooth(int32_t share) { return share * share * (768 - 2 * share) / 65536; }
+
+static int32_t share_of(uint32_t elapsed, uint32_t duration) {
+    return elapsed >= duration ? 256 : elapsed * 256 / duration;
+}
+
+/* How far a key has knocked a ball: a quick rise, then a slower return. */
+static int32_t kick_share(const struct blob_view *view, size_t i, uint32_t time_ms) {
+    if (!(view->motion.kicked & (1 << i))) {
+        return 0;
+    }
+    const uint32_t elapsed = time_ms - view->motion.kick_ms[i];
+    const int32_t left = 256 - share_of(elapsed, KICK_MS);
+    return share_of(elapsed, KICK_RISE_MS) * left / 256 * left / 256 * view->kick_percent / 100;
+}
+
+static bool is_apart(enum blob_link link) {
+    return link == BLOB_LINK_LOST || link == BLOB_LINK_PAIRING;
+}
+
+/* How far the balls have come apart. Dips below zero as they snap together. */
+static int32_t apart_share(const struct blob_view *view, uint32_t time_ms) {
+    const struct blob_motion *m = &view->motion;
+    const uint32_t elapsed = time_ms - m->link_ms;
+
+    if (is_apart(view->link)) {
+        const int32_t done = m->link_moving ? smooth(share_of(elapsed, PART_MS)) : 256;
+        return m->apart_from + (256 - m->apart_from) * done / 256;
+    }
+    if (!m->link_moving || elapsed >= JOIN_MS) {
+        return 0;
+    }
+    /* 1 + 2.7 (u - 1)^3 + 1.7 (u - 1)^2, which passes 1 and comes back to it. */
+    const int32_t left = 256 - share_of(elapsed, JOIN_MS);
+    const int32_t square = left * left / 256;
+    return m->apart_from * (square * left / 256 * 27 - square * 17) / 2560;
+}
+
+/* How far the balls have converged into one dot. */
+static int32_t rest_share(const struct blob_view *view, uint32_t time_ms) {
+    const struct blob_motion *m = &view->motion;
+    const int32_t target = view->resting ? 256 : 0;
+
+    if (!m->rest_moving) {
+        return target;
+    }
+    const uint32_t duration = view->resting ? BLOB_MELT_MS : BURST_MS;
+    return m->rest_from +
+           (target - m->rest_from) * smooth(share_of(time_ms - m->rest_ms, duration)) / 256;
+}
+
+/* A ball relative to the middle of the blobs, in 1/256 pixel. */
+struct spot {
+    int32_t x, y, radius;
+};
+
+static const struct ball *balls_of(const struct blob_view *view, size_t *count) {
+    if (view->symmetry == BLOB_SYMMETRY_FOUR_WAY) {
+        *count = COUNT(four_way_balls);
+        return four_way_balls;
+    }
+    *count = COUNT(free_balls);
+    return free_balls;
+}
+
+/* Where a ball has drifted to, on its way over from another layer's arrangement if need be. */
+static struct spot drifted(const struct blob_view *view, const struct ball *b, size_t i,
+                           uint32_t time_ms) {
+    const struct blob_motion *m = &view->motion;
+    /* Every seed is another moment on the same paths. */
+    const uint32_t then = time_ms + view->seed * 211000;
+    const int32_t dx = drift(then, b->period_x, 43, b->phase_x, b->phase_y);
+    const int32_t dy = drift(then, b->period_y, 47, b->phase_y, b->phase_x);
+    struct spot spot = {
+        .x = dx * ((33 * 256 - b->radius) * b->reach_x / 100) / 32768,
+        .y = dy * ((HALF_HEIGHT - b->radius) * b->reach_y / 100) / 32768,
+        .radius = b->radius,
+    };
+
+    if (view->symmetry == BLOB_SYMMETRY_FOUR_WAY) {
+        /* The reflections make the sides equal, so use the one that keeps glides short. */
+        spot.x = spot.x < 0 ? -spot.x : spot.x;
+        spot.y = spot.y < 0 ? -spot.y : spot.y;
+    }
+    if (m->gliding) {
+        const int32_t done = smooth(share_of(time_ms - m->glide_ms, GLIDE_MS));
+        spot.x = m->from_x[i] + (spot.x - m->from_x[i]) * done / 256;
+        spot.y = m->from_y[i] + (spot.y - m->from_y[i]) * done / 256;
+    }
+    return spot;
+}
+
+/* Where a ball goes while disconnected: small, and well away from the others. */
+static struct spot apart_spot(const struct blob_view *view, const struct ball *b, size_t i,
+                              struct spot home, uint32_t time_ms) {
+    const int32_t dx = drift(time_ms, b->period_x, 43, b->phase_x, b->phase_y) * 5 / 128;
+    const int32_t dy = drift(time_ms, b->period_y, 47, b->phase_y, b->phase_x) * 5 / 128;
+
+    if (view->symmetry == BLOB_SYMMETRY_FOUR_WAY) {
+        /* Two balls and their reflections. The rest shrink away where they are. */
+        if (i > 1) {
+            return (struct spot){.x = home.x, .y = home.y, .radius = 0};
+        }
+        return (struct spot){
+            .x = 15 * 256 + dx,
+            .y = HALF_HEIGHT * (i ? 3 : 1) / 4 + dy,
+            .radius = i ? 1536 : 1792,
+        };
+    }
+    /* Two staggered columns. */
+    const int32_t eighths = (int32_t)(i / 2) * 2 + 1;
+    const int32_t stagger = (i % 2) ? 16 : -16;
+    return (struct spot){
+        .x = ((i % 2) ? 15 : -15) * 256 + dx,
+        .y = HALF_HEIGHT * (eighths * 50 + stagger - 200) / 200 + dy,
+        .radius = b->radius * 62 / 100 + 256,
+    };
+}
+
+/* Moves a coordinate outwards, but not past the limit. */
+static int32_t pushed(int32_t value, int32_t by, int32_t limit) {
+    if (by < 0) {
+        return -pushed(-value, -by, limit);
+    }
+    return MAX_OF(value, MIN_OF(value + by, limit));
+}
+
+static struct spot ball_spot(const struct blob_view *view, const struct ball *b, size_t i,
+                             int32_t apart, int32_t rest, uint32_t time_ms) {
+    struct spot spot = drifted(view, b, i, time_ms);
+
+    if (apart) {
+        const struct spot away = apart_spot(view, b, i, spot, time_ms);
+        spot.x += (away.x - spot.x) * apart / 256;
+        spot.y += (away.y - spot.y) * apart / 256;
+        spot.radius += (away.radius - spot.radius) * apart / 256;
+    }
+    if (view->link == BLOB_LINK_PAIRING && view->motion.link_moving) {
+        const uint32_t elapsed = (time_ms - view->motion.link_ms) % PULSE_MS;
+        const int32_t swing = sine((uint16_t)(elapsed * 65536 / PULSE_MS));
+        spot.radius += spot.radius * (swing * 16 / 100) / 32768 * apart / 256;
+    }
+
+    const int32_t kick = kick_share(view, i, time_ms);
+    if (kick) {
+        const bool four_way = view->symmetry == BLOB_SYMMETRY_FOUR_WAY;
+        const int32_t out = four_way || i % 2 ? kick : -kick;
+        if (b->reach_x) {
+            spot.x = pushed(spot.x, out * 5, 33 * 256 - spot.radius);
+        }
+        if (b->reach_y) {
+            spot.y = pushed(spot.y, (i % 4 < 2 ? out : -out) * (four_way && i % 4 >= 2 ? -14 : 14),
+                            HALF_HEIGHT - spot.radius);
+        }
+        if (!b->reach_x && !b->reach_y) {
+            spot.radius -= spot.radius * kick * 45 / 25600;
+        }
+    }
+
+    if (rest) {
+        /* One ball grows into the dot, and the others vanish into it. */
+        const bool is_dot =
+            view->symmetry == BLOB_SYMMETRY_FOUR_WAY ? !b->reach_x && !b->reach_y : !i;
+        spot.x = spot.x * (256 - rest) / 256;
+        spot.y = spot.y * (256 - rest) / 256;
+        spot.radius += is_dot ? (DOT_RADIUS - spot.radius) * rest / 256
+                              : -(spot.radius * (rest * rest / 256) / 256);
+    }
+
+    if (view->battery_size && view->battery) {
+        /* Down to 45% of the full size. Zero means that nothing has been measured yet. */
+        spot.radius = spot.radius * (45 + 55 * MIN_OF(view->battery, 100) / 100) / 100;
+    }
+    return spot;
+}
+
+/* Too small to light a pixel, and to divide by. */
+#define SMALLEST_RADIUS 100
+
 static void place(struct placed_ball *p, int32_t x, int32_t y, int32_t radius) {
     p->x = x;
     p->y = y;
@@ -113,66 +305,131 @@ static void place(struct placed_ball *p, int32_t x, int32_t y, int32_t radius) {
     p->scale = (4096 << 14) / (p->reach_square >> 8);
 }
 
-static size_t place_free(const struct blob_view *view, struct placed_ball *placed) {
-    const int32_t top = BLOB_TOP * 256;
-    const int32_t height = view->floor * 256 - top;
-
-    for (size_t i = 0; i < COUNT(free_balls); i++) {
-        const struct ball *b = &free_balls[i];
-        const int32_t dx = drift(view->time_ms, b->period_x, 43, b->phase_x, b->phase_y);
-        const int32_t dy = drift(view->time_ms, b->period_y, 47, b->phase_y, b->phase_x);
-
-        if (view->link == BLOB_LINK_LOST) {
-            /* Smaller balls, each kept to its own spot in two staggered columns. */
-            const int32_t eighths = (int32_t)(i / 2) * 2 + 1;
-            const int32_t stagger = (i % 2) ? 16 : -16;
-            place(&placed[i], ((i % 2) ? 49 : 19) * 256 + dx * 5 / 128,
-                  top + height * (eighths * 50 + stagger) / 400 + dy * 5 / 128,
-                  b->radius * 62 / 100 + 256);
-        } else {
-            const int32_t room_x = (33 * 256 - b->radius) * b->reach_x / 100;
-            const int32_t room_y = (height / 2 - b->radius) * b->reach_y / 100;
-            place(&placed[i], 34 * 256 + dx * room_x / 32768,
-                  top + height / 2 + dy * room_y / 32768, b->radius);
-        }
-    }
-    return COUNT(free_balls);
-}
-
-/* Places the balls and reflections that reach the top left quarter, the only one worked out. */
-static size_t place_four_way(const struct blob_view *view, struct placed_ball *placed) {
-    const int32_t half = (view->floor - BLOB_TOP) * 128;
-    const int32_t middle_x = (BLOB_W - 1) * 128;
-    const int32_t middle_y = BLOB_TOP * 256 + half;
-    const bool lost = view->link == BLOB_LINK_LOST;
-    const struct ball *balls = lost ? four_way_lost_balls : four_way_balls;
-    const size_t ball_count = lost ? COUNT(four_way_lost_balls) : COUNT(four_way_balls);
+/*
+ * Places the balls. With four-way symmetry, that is every reflection that reaches the top left
+ * quarter, the only one worked out.
+ */
+static size_t place_balls(const struct blob_view *view, uint32_t time_ms,
+                          struct placed_ball *placed) {
+    const bool four_way = view->symmetry == BLOB_SYMMETRY_FOUR_WAY;
+    const int32_t middle_x = four_way ? (BLOB_W - 1) * 128 : BLOB_W * 128;
+    const int32_t middle_y = BLOB_TOP * 256 + HALF_HEIGHT;
+    const int32_t apart = apart_share(view, time_ms);
+    const int32_t rest = rest_share(view, time_ms);
+    size_t ball_count;
+    const struct ball *balls = balls_of(view, &ball_count);
     size_t count = 0;
 
     for (size_t i = 0; i < ball_count; i++) {
         const struct ball *b = &balls[i];
-        int32_t x = drift(view->time_ms, b->period_x, 43, b->phase_x, b->phase_y);
-        int32_t y = drift(view->time_ms, b->period_y, 47, b->phase_y, b->phase_x);
-
-        if (lost) {
-            x = 15 * 256 + x * 5 / 128;
-            y = half * (i ? 3 : 1) / 4 + y * 5 / 128;
-        } else {
-            x = x * ((33 * 256 - b->radius) * b->reach_x / 100) / 32768;
-            y = y * ((half - b->radius) * b->reach_y / 100) / 32768;
+        const struct spot spot = ball_spot(view, b, i, apart, rest, time_ms);
+        if (spot.radius < SMALLEST_RADIUS) {
+            continue;
         }
 
-        const int across = (lost || b->reach_x) ? 2 : 1;
-        const int along = (lost || b->reach_y) ? 2 : 1;
+        const int across = four_way && b->reach_x ? 2 : 1;
+        const int along = four_way && b->reach_y ? 2 : 1;
         for (int n = 0; n < across * along; n++) {
             struct placed_ball *p = &placed[count];
-            place(p, middle_x + (n % across ? -x : x), middle_y + (n / across ? -y : y), b->radius);
-            if (p->x - p->reach < middle_x && p->y - p->reach < middle_y) {
+            place(p, middle_x + (n % across ? -spot.x : spot.x),
+                  middle_y + (n / across ? -spot.y : spot.y), spot.radius);
+            if (!four_way || (p->x - p->reach < middle_x && p->y - p->reach < middle_y)) {
                 count++;
             }
         }
     }
     return count;
+}
+
+void blob_kick(struct blob_view *view) {
+    struct blob_motion *m = &view->motion;
+    size_t count;
+
+    if (!view->kick_percent) {
+        return;
+    }
+    balls_of(view, &count);
+    m->next_kick = (m->next_kick + 1) % count;
+    for (size_t n = 0; n < 2; n++) {
+        const size_t i = (m->next_kick + n * 2) % count;
+        m->kicked |= 1 << i;
+        m->kick_ms[i] = view->time_ms;
+    }
+    view->version++;
+}
+
+void blob_set_seed(struct blob_view *view, uint32_t seed) {
+    struct blob_motion *m = &view->motion;
+    size_t count;
+
+    if (seed == view->seed) {
+        return;
+    }
+    const struct ball *balls = balls_of(view, &count);
+    for (size_t i = 0; i < count; i++) {
+        const struct spot spot = drifted(view, &balls[i], i, view->time_ms);
+        m->from_x[i] = spot.x;
+        m->from_y[i] = spot.y;
+    }
+    m->gliding = true;
+    m->glide_ms = view->time_ms;
+    view->seed = seed;
+    view->version++;
+}
+
+void blob_set_link(struct blob_view *view, enum blob_link link) {
+    struct blob_motion *m = &view->motion;
+
+    if (link == view->link) {
+        return;
+    }
+    m->apart_from = apart_share(view, view->time_ms);
+    m->link_moving = true;
+    m->link_ms = view->time_ms;
+    view->link = link;
+    view->version++;
+}
+
+void blob_set_resting(struct blob_view *view, bool resting) {
+    struct blob_motion *m = &view->motion;
+
+    if (resting == view->resting) {
+        return;
+    }
+    m->rest_from = rest_share(view, view->time_ms);
+    m->rest_moving = true;
+    m->rest_ms = view->time_ms;
+    view->resting = resting;
+    view->version++;
+}
+
+enum blob_pace blob_pace(const struct blob_view *view) {
+    const struct blob_motion *m = &view->motion;
+    const uint32_t now = view->time_ms;
+
+    if ((m->gliding && now - m->glide_ms <= GLIDE_MS) ||
+        (m->link_moving && now - m->link_ms <= (is_apart(view->link) ? PART_MS : JOIN_MS)) ||
+        (m->rest_moving && now - m->rest_ms <= (view->resting ? BLOB_MELT_MS : BURST_MS))) {
+        return BLOB_PACE_FAST;
+    }
+    for (size_t i = 0; i < BLOB_MAX_BALLS; i++) {
+        if ((m->kicked & (1 << i)) && now - m->kick_ms[i] <= KICK_MS) {
+            return BLOB_PACE_BRISK;
+        }
+    }
+    return BLOB_PACE_SLOW;
+}
+
+void blob_settle(struct blob_view *view) {
+    struct blob_motion *m = &view->motion;
+
+    if (m->kicked || m->gliding || m->link_moving || m->rest_moving) {
+        m->kicked = 0;
+        m->gliding = false;
+        m->link_moving = false;
+        m->rest_moving = false;
+        view->version++;
+    }
 }
 
 /* Whole part of the square root, by Newton's method from just above. */
@@ -211,9 +468,9 @@ static uint32_t span_bits(struct span span, int word) {
 }
 
 /*
- * Works out one column, with bit 0 as FIRST_ROW. Rows inside a ball's own circle are always lit, and
- * rows within reach of fewer than two balls are otherwise always dark, so the field only has to be
- * summed where balls overlap.
+ * Works out one column, with bit 0 as FIRST_ROW. Rows inside a ball's own circle are always lit,
+ * and rows within reach of fewer than two balls are otherwise always dark, so the field only has to
+ * be summed where balls overlap.
  */
 static void find_lit_rows(const struct placed_ball *placed, size_t count, struct level level, int x,
                           int rows, uint32_t *lit) {
@@ -317,16 +574,12 @@ static int worked_out_columns(const struct blob_view *view) {
 }
 
 static void set_scene(const struct blob_view *view, uint32_t time_ms, struct scene *scene) {
-    struct blob_view then = *view;
+    const bool four_way = view->symmetry == BLOB_SYMMETRY_FOUR_WAY;
+    const int last_row =
+        four_way ? (BLOB_TOP + BLOB_FLOOR) / 2 : MIN_OF(BLOB_FLOOR + 2, BLOB_H - 1);
 
-    then.time_ms = time_ms;
-    if (view->symmetry == BLOB_SYMMETRY_FOUR_WAY) {
-        scene->count = place_four_way(&then, scene->placed);
-        scene->rows = (BLOB_TOP + view->floor) / 2 - FIRST_ROW + 1;
-    } else {
-        scene->count = place_free(&then, scene->placed);
-        scene->rows = MIN_OF(view->floor + 2, BLOB_H - 1) - FIRST_ROW + 1;
-    }
+    scene->count = place_balls(view, time_ms, scene->placed);
+    scene->rows = last_row - FIRST_ROW + 1;
 }
 
 static void draw_column(const struct blob_view *view, const struct scene *scene, int x,
@@ -358,7 +611,7 @@ static void draw_column(const struct blob_view *view, const struct scene *scene,
         add_bits(column, reverse_bits(lit[w]), BLOB_H - 32 - FIRST_ROW - w * 32);
         if (view->symmetry == BLOB_SYMMETRY_FOUR_WAY) {
             /* The panel reads upwards, so the reflection is the one that keeps its order. */
-            add_bits(column, lit[w], BLOB_H - 1 - (BLOB_TOP + view->floor - FIRST_ROW) + w * 32);
+            add_bits(column, lit[w], BLOB_H - 1 - (BLOB_TOP + BLOB_FLOOR - FIRST_ROW) + w * 32);
         }
     }
 }
@@ -432,8 +685,8 @@ static void draw_ahead(const struct blob_view *view, struct blob_film *film) {
 }
 
 bool blob_advance(const struct blob_view *view, uint32_t step_ms, struct blob_film *film) {
-    /* Frames worked out earlier only hold while the blobs have the same room and connection. */
-    const bool follows = film->ready && film->floor == view->floor && film->link == view->link &&
+    /* Frames worked out earlier only hold until something starts another movement. */
+    const bool follows = film->ready && film->version == view->version &&
                          film->step_ms == step_ms &&
                          film->time_ms + (film->at + 1) * step_ms == view->time_ms;
     if (follows) {
@@ -454,8 +707,7 @@ bool blob_advance(const struct blob_view *view, uint32_t step_ms, struct blob_fi
         film->changes[x] = 1 << BLOB_AHEAD;
     }
     film->ready = true;
-    film->floor = view->floor;
-    film->link = view->link;
+    film->version = view->version;
     film->step_ms = step_ms;
     film->time_ms = view->time_ms - BLOB_AHEAD * step_ms;
     film->at = BLOB_AHEAD;
@@ -553,8 +805,8 @@ static void clip_corners(blob_picture picture, int x, int y, int w, int h) {
     set_pixel(picture, x + w - 1, y + h - 1, false);
 }
 
-static void draw_glyph(blob_picture picture, int x, int y, const uint8_t *rows, int w,
-                       int h, bool lit) {
+static void draw_glyph(blob_picture picture, int x, int y, const uint8_t *rows, int w, int h,
+                       bool lit) {
     for (int j = 0; j < h; j++) {
         for (int i = 0; i < w; i++) {
             if (rows[j] & (0x80 >> i)) {
@@ -605,7 +857,7 @@ static void draw_dot(blob_picture picture, int cx, int cy, bool hollow) {
 }
 
 static void draw_link(blob_picture picture, const struct blob_view *view) {
-    const bool lost = view->link == BLOB_LINK_LOST;
+    const bool lost = is_apart(view->link);
 
     if (!view->central) {
         draw_dot(picture, 6, 8, lost);
@@ -679,11 +931,56 @@ static void draw_word(blob_picture picture, const char *word) {
     }
 }
 
-void blob_draw_status(const struct blob_view *view, blob_picture picture) {
+/* Centred along the bottom, or above the layer name if there is one. */
+static void draw_modifiers(blob_picture picture, const struct blob_view *view) {
+    int count = 0;
+    for (size_t i = 0; i < COUNT(modifier_glyphs); i++) {
+        count += (view->modifiers >> i) & 1;
+    }
+
+    const int y = view->word ? ICON_TOP_WITH_WORD : ICON_TOP;
+    int x = (BLOB_W - count * (ICON_W + ICON_GAP) + ICON_GAP + 1) / 2;
+    for (size_t i = 0; i < COUNT(modifier_glyphs); i++) {
+        if (!(view->modifiers & (1 << i))) {
+            continue;
+        }
+        for (int j = 0; j < ICON_H; j++) {
+            for (int k = 0; k < ICON_W; k++) {
+                if (modifier_glyphs[i][j] & (0x100 >> k)) {
+                    set_pixel(picture, x + k, y + j, true);
+                }
+            }
+        }
+        x += ICON_W + ICON_GAP;
+    }
+}
+
+/* Everything within two pixels of a lit one. */
+static void spread(const blob_picture picture, blob_picture around) {
+    static const uint32_t dark[BLOB_COLUMN_WORDS];
+
+    for (int x = 0; x < BLOB_W; x++) {
+        for (int w = 0; w < BLOB_COLUMN_WORDS; w++) {
+            around[x][w] = 0;
+            for (int i = -2; i <= 2; i++) {
+                const uint32_t *near = x + i >= 0 && x + i < BLOB_W ? picture[x + i] : dark;
+                around[x][w] |= near[w] | shifted_up(near, w, 1) | shifted_down(near, w, 1);
+                if (i > -2 && i < 2) {
+                    around[x][w] |= shifted_up(near, w, 2) | shifted_down(near, w, 2);
+                }
+            }
+        }
+    }
+}
+
+void blob_draw_status(const struct blob_view *view, blob_picture picture, blob_picture clear) {
     memset(picture, 0, sizeof(blob_picture));
-    draw_battery(picture, view);
-    draw_link(picture, view);
     if (view->word) {
         draw_word(picture, view->word);
     }
+    draw_modifiers(picture, view);
+    spread(picture, clear);
+
+    draw_battery(picture, view);
+    draw_link(picture, view);
 }
