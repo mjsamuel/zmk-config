@@ -17,7 +17,26 @@ drawn over them, with a dark edge.
 
 When ZMK goes idle, 30 seconds after the last key by default (`CONFIG_ZMK_IDLE_TIMEOUT`), the blobs
 converge into one dot and stand still. The next key bursts them apart. The right half only knows its
-own keys, so it can rest while you type on the left.
+own keys, so it can rest while you type on the left, unless the halves are kept in step.
+
+## Keeping the halves in step
+
+With `CONFIG_NICE_VIEW_BLOB_SYNC=y` the right half shows the same blobs as the left: the same drift,
+layer arrangement, size, coming apart and resting. The top row still shows each half's own battery
+and connection.
+
+- The left half sends its state when something changes, and every 30 seconds while the blobs move,
+  as the two clocks run slightly apart. While they rest, only a change is sent.
+- The right half only listens every 232 ms to save power, so it follows a change up to a quarter of a
+  second late. The slow drift hides that, but a layer change shows it.
+- The right half keeps moving while you type on either half, so it uses more battery if you mostly
+  type on the left. Its deep sleep still only depends on its own keys.
+- When the left half is out of reach, the right one carries on by itself. It glides back into step
+  about three seconds after they reconnect.
+- Nudges from typing, if turned on, stay on the half you type on.
+
+Flash both halves after changing it. It needs a Bluetooth split, and `CONFIG_NICE_VIEW_BLOB_FPS`
+above 0.
 
 ## Use
 
@@ -60,6 +79,7 @@ The blobs are drawn straight to the panel, past LVGL:
 | `CONFIG_NICE_VIEW_BLOB_LAYER_SEEDS`       | bool | y       | Gives each layer its own arrangement of blobs.                                                             |
 | `CONFIG_NICE_VIEW_BLOB_MODIFIERS`         | bool | y       | Shows held modifiers.                                                                                      |
 | `CONFIG_NICE_VIEW_BLOB_IDLE_DOT`          | bool | y       | Converges into one dot when idle. Otherwise the blobs freeze where they are.                               |
+| `CONFIG_NICE_VIEW_BLOB_SYNC`              | bool | n       | Keeps the blobs on both halves in step. Set it for both.                                                   |
 | `CONFIG_NICE_VIEW_BLOB_LIGHT`             | bool | n       | Dark blobs on a light background.                                                                          |
 
 Settings in `config/urchin.conf` apply to both halves. To set them for one half, add

@@ -358,14 +358,12 @@ void blob_kick(struct blob_view *view) {
     view->version++;
 }
 
-void blob_set_seed(struct blob_view *view, uint32_t seed) {
+/* Starts a glide from where the balls are now to wherever they should be from here on. */
+static void glide(struct blob_view *view) {
     struct blob_motion *m = &view->motion;
     size_t count;
-
-    if (seed == view->seed) {
-        return;
-    }
     const struct ball *balls = balls_of(view, &count);
+
     for (size_t i = 0; i < count; i++) {
         const struct spot spot = drifted(view, &balls[i], i, view->time_ms);
         m->from_x[i] = spot.x;
@@ -373,7 +371,48 @@ void blob_set_seed(struct blob_view *view, uint32_t seed) {
     }
     m->gliding = true;
     m->glide_ms = view->time_ms;
+}
+
+void blob_set_seed(struct blob_view *view, uint32_t seed) {
+    if (seed == view->seed) {
+        return;
+    }
+    glide(view);
     view->seed = seed;
+    view->version++;
+}
+
+void blob_set_battery(struct blob_view *view, uint8_t battery) {
+    if (battery == view->battery) {
+        return;
+    }
+    view->battery = battery;
+    if (view->battery_size) {
+        view->version++;
+    }
+}
+
+/* The blobs drift a pixel or so in this time at most, which is too little to need a glide. */
+#define SMALL_JUMP_MS 250
+
+void blob_set_time(struct blob_view *view, uint32_t time_ms) {
+    struct blob_motion *m = &view->motion;
+    const uint32_t by = time_ms - view->time_ms; /* Wraps around when going back. */
+
+    if (!by) {
+        return;
+    }
+    if (by + SMALL_JUMP_MS > 2 * SMALL_JUMP_MS) {
+        glide(view);
+    }
+    /* Movements in progress carry on from where they are. */
+    for (size_t i = 0; i < BLOB_MAX_BALLS; i++) {
+        m->kick_ms[i] += by;
+    }
+    m->glide_ms += by;
+    m->link_ms += by;
+    m->rest_ms += by;
+    view->time_ms = time_ms;
     view->version++;
 }
 
@@ -817,7 +856,7 @@ static void draw_glyph(blob_picture picture, int x, int y, const uint8_t *rows, 
 }
 
 static void draw_battery(blob_picture picture, const struct blob_view *view) {
-    const int level = MIN_OF(view->battery, 100);
+    const int level = MIN_OF(view->status_battery, 100);
 
     if (level <= LOW_BATTERY && !view->powered) {
         /* The number, cut out of a solid pill. */
@@ -857,14 +896,14 @@ static void draw_dot(blob_picture picture, int cx, int cy, bool hollow) {
 }
 
 static void draw_link(blob_picture picture, const struct blob_view *view) {
-    const bool lost = is_apart(view->link);
+    const bool lost = is_apart(view->status_link);
 
     if (!view->central) {
         draw_dot(picture, 6, 8, lost);
         return;
     }
 
-    if (view->link == BLOB_LINK_USB) {
+    if (view->status_link == BLOB_LINK_USB) {
         /* A plug: cable, body, then two prongs. */
         fill(picture, 43, 8, 5, 1, true);
         fill(picture, 48, 5, 10, 7, true);

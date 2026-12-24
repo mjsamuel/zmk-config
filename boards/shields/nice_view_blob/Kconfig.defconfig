@@ -97,6 +97,15 @@ config NICE_VIEW_BLOB_MODIFIERS
     bool "Show held modifiers"
     default y
 
+config NICE_VIEW_BLOB_SYNC
+    bool "Keep the blobs on both halves in step"
+    depends on ZMK_SPLIT_BLE && NICE_VIEW_BLOB_FPS > 0
+    help
+      The central half sends a short message when its layer, battery, connection
+      or activity changes, and every 30 seconds while the blobs move. The
+      peripheral half then shows the same blobs, and keeps moving for as long as
+      either half is in use. Set this for both halves.
+
 config NICE_VIEW_BLOB_LIGHT
     bool "Dark blobs on a light background"
 
