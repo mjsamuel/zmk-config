@@ -3,18 +3,35 @@ name: Draw keymap
 on:
   workflow_dispatch:
   push:
+    branches:
+      - "**"
     paths:
       - "config/*.keymap"
       - "config/*.dtsi"
-      - "keymap_drawer.config.yaml"
+      - "keymap-diagram/**"
+      - "boards/shields/nice_view_blob/src/blob_*"
+      - ".github/workflows/draw-keymap.yml"
+
+concurrency:
+  group: draw-keymap-${{ github.ref }}
 
 jobs:
   draw:
-    uses: caksoylar/keymap-drawer/.github/workflows/draw-zmk.yml@main
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
-    with:
-      keymap_patterns: "config/*.keymap"
-      config_path: "keymap_drawer.config.yaml"
-      output_folder: "keymap-drawer"
-      fail_on_error: true
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - run: pip install -r keymap-diagram/requirements.txt
+      - run: python keymap-diagram/draw.py
+      - name: Commit the drawings if they changed
+        run: |
+          git add --all README.md keymap-diagram/images
+          git diff --cached --quiet && exit 0
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Redraw the keymap"
+          git push
