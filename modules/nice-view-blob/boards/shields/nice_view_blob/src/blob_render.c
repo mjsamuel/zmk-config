@@ -113,9 +113,21 @@ static int32_t drift(uint32_t time_ms, uint32_t period, uint32_t fast_percent, u
 #define GLIDE_MS 500
 #define JOIN_MS 450
 #define PART_MS 800
-#define PULSE_MS 1250
 #define BURST_MS 600
 #define DOT_RADIUS (15 * 256)
+
+/*
+ * While waiting to pair, rings spread from a dot in the middle. A new one leaves it every
+ * RIPPLE_MS, and by the time the last is dropped it has left the screen.
+ */
+#define RIPPLE_MS 1700
+#define RIPPLE_GAP (32 * 256)
+#define RIPPLE_WIDTH (3 * 256)
+#define RIPPLE_COUNT 3
+#define RIPPLE_DOT_RADIUS (9 * 256)
+
+/* Where the rings stand still once the blobs rest. The last one is off the screen. */
+static const int32_t resting_ripples[RIPPLE_COUNT] = {19 * 256, 30 * 256, 96 * 256};
 
 /* Turns an even share into one that starts and ends slowly. */
 static int32_t smooth(int32_t share) { return share * share * (768 - 2 * share) / 65536; }
@@ -154,6 +166,23 @@ static int32_t apart_share(const struct blob_view *view, uint32_t time_ms) {
     const int32_t left = 256 - share_of(elapsed, JOIN_MS);
     const int32_t square = left * left / 256;
     return m->apart_from * (square * left / 256 * 27 - square * 17) / 2560;
+}
+
+/* Whether the balls come apart into ripples, or as usual. In between while that changes. */
+static int32_t ripple_kind(const struct blob_view *view, uint32_t time_ms) {
+    const struct blob_motion *m = &view->motion;
+    const int32_t target = m->ripples ? 256 : 0;
+
+    if (!m->link_moving || !is_apart(view->link)) {
+        return target;
+    }
+    const int32_t done = smooth(share_of(time_ms - m->link_ms, PART_MS));
+    return m->ripples_from + (target - m->ripples_from) * done / 256;
+}
+
+/* How far the balls have turned into ripples. */
+static int32_t ripple_share(const struct blob_view *view, int32_t apart, uint32_t time_ms) {
+    return MAX_OF(apart, 0) * ripple_kind(view, time_ms) / 256;
 }
 
 /* How far the balls have converged into one dot. */
@@ -210,6 +239,11 @@ static struct spot drifted(const struct blob_view *view, const struct ball *b, s
     return spot;
 }
 
+/* The ball that becomes the dot in the middle. It never leaves it with four-way symmetry. */
+static bool is_dot(const struct blob_view *view, const struct ball *b, size_t i) {
+    return view->symmetry == BLOB_SYMMETRY_FOUR_WAY ? !b->reach_x && !b->reach_y : !i;
+}
+
 /* Where a ball goes while disconnected: small, and well away from the others. */
 static struct spot apart_spot(const struct blob_view *view, const struct ball *b, size_t i,
                               struct spot home, uint32_t time_ms) {
@@ -250,15 +284,15 @@ static struct spot ball_spot(const struct blob_view *view, const struct ball *b,
     struct spot spot = drifted(view, b, i, time_ms);
 
     if (apart) {
-        const struct spot away = apart_spot(view, b, i, spot, time_ms);
+        const int32_t ripples = ripple_kind(view, time_ms);
+        struct spot away = apart_spot(view, b, i, spot, time_ms);
+        /* For ripples, all go to the middle and only the dot stays. */
+        away.x -= away.x * ripples / 256;
+        away.y -= away.y * ripples / 256;
+        away.radius += ((is_dot(view, b, i) ? RIPPLE_DOT_RADIUS : 0) - away.radius) * ripples / 256;
         spot.x += (away.x - spot.x) * apart / 256;
         spot.y += (away.y - spot.y) * apart / 256;
         spot.radius += (away.radius - spot.radius) * apart / 256;
-    }
-    if (view->link == BLOB_LINK_PAIRING && view->motion.link_moving) {
-        const uint32_t elapsed = (time_ms - view->motion.link_ms) % PULSE_MS;
-        const int32_t swing = sine((uint16_t)(elapsed * 65536 / PULSE_MS));
-        spot.radius += spot.radius * (swing * 16 / 100) / 32768 * apart / 256;
     }
 
     const int32_t kick = kick_share(view, i, time_ms);
@@ -279,12 +313,10 @@ static struct spot ball_spot(const struct blob_view *view, const struct ball *b,
 
     if (rest) {
         /* One ball grows into the dot, and the others vanish into it. */
-        const bool is_dot =
-            view->symmetry == BLOB_SYMMETRY_FOUR_WAY ? !b->reach_x && !b->reach_y : !i;
         spot.x = spot.x * (256 - rest) / 256;
         spot.y = spot.y * (256 - rest) / 256;
-        spot.radius += is_dot ? (DOT_RADIUS - spot.radius) * rest / 256
-                              : -(spot.radius * (rest * rest / 256) / 256);
+        spot.radius += is_dot(view, b, i) ? (DOT_RADIUS - spot.radius) * rest / 256
+                                          : -(spot.radius * (rest * rest / 256) / 256);
     }
 
     if (view->battery_size && view->battery) {
@@ -305,6 +337,12 @@ static void place(struct placed_ball *p, int32_t x, int32_t y, int32_t radius) {
     p->scale = (4096 << 14) / (p->reach_square >> 8);
 }
 
+static int32_t blob_middle_x(const struct blob_view *view) {
+    return view->symmetry == BLOB_SYMMETRY_FOUR_WAY ? (BLOB_W - 1) * 128 : BLOB_W * 128;
+}
+
+#define BLOB_MIDDLE_Y (BLOB_TOP * 256 + HALF_HEIGHT)
+
 /*
  * Places the balls. With four-way symmetry, that is every reflection that reaches the top left
  * quarter, the only one worked out.
@@ -312,10 +350,12 @@ static void place(struct placed_ball *p, int32_t x, int32_t y, int32_t radius) {
 static size_t place_balls(const struct blob_view *view, uint32_t time_ms,
                           struct placed_ball *placed) {
     const bool four_way = view->symmetry == BLOB_SYMMETRY_FOUR_WAY;
-    const int32_t middle_x = four_way ? (BLOB_W - 1) * 128 : BLOB_W * 128;
-    const int32_t middle_y = BLOB_TOP * 256 + HALF_HEIGHT;
+    const int32_t middle_x = blob_middle_x(view);
+    const int32_t middle_y = BLOB_MIDDLE_Y;
     const int32_t apart = apart_share(view, time_ms);
-    const int32_t rest = rest_share(view, time_ms);
+    /* Ripples stay up while resting. */
+    const int32_t rest =
+        rest_share(view, time_ms) * (256 - ripple_share(view, apart, time_ms)) / 256;
     size_t ball_count;
     const struct ball *balls = balls_of(view, &ball_count);
     size_t count = 0;
@@ -339,6 +379,22 @@ static size_t place_balls(const struct blob_view *view, uint32_t time_ms,
         }
     }
     return count;
+}
+
+/* Works out how far out each ring is, and returns how many there are. */
+static size_t place_ripples(const struct blob_view *view, uint32_t time_ms, int32_t *ripples) {
+    const int32_t share = ripple_share(view, apart_share(view, time_ms), time_ms);
+    if (!share) {
+        return 0;
+    }
+    const int32_t rest = rest_share(view, time_ms);
+    const int32_t phase = time_ms % RIPPLE_MS * RIPPLE_GAP / RIPPLE_MS;
+
+    for (size_t i = 0; i < RIPPLE_COUNT; i++) {
+        const int32_t spreading = i * RIPPLE_GAP + phase;
+        ripples[i] = (spreading + (resting_ripples[i] - spreading) * rest / 256) * share / 256;
+    }
+    return RIPPLE_COUNT;
 }
 
 void blob_kick(struct blob_view *view) {
@@ -422,7 +478,14 @@ void blob_set_link(struct blob_view *view, enum blob_link link) {
     if (link == view->link) {
         return;
     }
+    /* From connected, there is nothing to change over from. */
+    m->ripples_from = is_apart(view->link)        ? ripple_kind(view, view->time_ms)
+                      : link == BLOB_LINK_PAIRING ? 256
+                                                  : 0;
     m->apart_from = apart_share(view, view->time_ms);
+    if (is_apart(link)) {
+        m->ripples = link == BLOB_LINK_PAIRING;
+    }
     m->link_moving = true;
     m->link_ms = view->time_ms;
     view->link = link;
@@ -455,6 +518,9 @@ enum blob_pace blob_pace(const struct blob_view *view) {
         if ((m->kicked & (1 << i)) && now - m->kick_ms[i] <= KICK_MS) {
             return BLOB_PACE_BRISK;
         }
+    }
+    if (view->link == BLOB_LINK_PAIRING && !view->resting) {
+        return BLOB_PACE_BRISK;
     }
     return BLOB_PACE_SLOW;
 }
@@ -605,8 +671,32 @@ static void add_bits(uint32_t *column, uint32_t bits, int position) {
 struct scene {
     struct placed_ball placed[MAX_PLACED];
     size_t count;
+    int32_t ripples[RIPPLE_COUNT];
+    size_t ripple_count;
     int rows;
 };
+
+/* Adds the rings to a column that find_lit_rows() worked out. */
+static void add_ripples(const struct blob_view *view, const struct scene *scene, int x,
+                        uint32_t *lit) {
+    const int32_t dx = x * 256 - blob_middle_x(view);
+    const int32_t centre = BLOB_MIDDLE_Y - FIRST_ROW * 256;
+
+    for (size_t i = 0; i < scene->ripple_count; i++) {
+        const int32_t outer = scene->ripples[i] * scene->ripples[i] - dx * dx;
+        const int32_t inside = scene->ripples[i] - RIPPLE_WIDTH;
+        const int32_t inner = inside * inside - dx * dx;
+        if (inside <= 0 || outer < 0) {
+            continue;
+        }
+        const struct span ring = rows_within(centre, outer, scene->rows);
+        const struct span hole =
+            inner < 0 ? (struct span){0, -1} : rows_within(centre, inner, scene->rows);
+        for (int w = 0; w < BLOB_COLUMN_WORDS; w++) {
+            lit[w] |= span_bits(ring, w) & ~span_bits(hole, w);
+        }
+    }
+}
 
 static int worked_out_columns(const struct blob_view *view) {
     return view->symmetry == BLOB_SYMMETRY_FOUR_WAY ? BLOB_W / 2 : BLOB_W;
@@ -618,6 +708,7 @@ static void set_scene(const struct blob_view *view, uint32_t time_ms, struct sce
         four_way ? (BLOB_TOP + BLOB_FLOOR) / 2 : MIN_OF(BLOB_FLOOR + 2, BLOB_H - 1);
 
     scene->count = place_balls(view, time_ms, scene->placed);
+    scene->ripple_count = place_ripples(view, time_ms, scene->ripples);
     scene->rows = last_row - FIRST_ROW + 1;
 }
 
@@ -625,6 +716,9 @@ static void draw_column(const struct blob_view *view, const struct scene *scene,
                         uint32_t *column) {
     uint32_t lit[BLOB_COLUMN_WORDS];
     find_lit_rows(scene->placed, scene->count, blob_level, x, scene->rows, lit);
+    if (scene->ripple_count) {
+        add_ripples(view, scene, x, lit);
+    }
 
     if (view->style == BLOB_STYLE_HALO) {
         /* A checkerboard close to the blobs, and every fourth pixel further out. */
