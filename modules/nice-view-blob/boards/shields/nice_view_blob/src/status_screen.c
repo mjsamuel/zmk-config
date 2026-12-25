@@ -176,7 +176,7 @@ static void stop_moving(void) {
     refresh();
 }
 
-/* A key only gives a small nudge, and half as many frames show that well enough. */
+/* Half as many frames show a small nudge or a ripple well enough. */
 #define KEY_FRAME_MS (FRAME_MS < 60 ? FRAME_MS * 2 : FRAME_MS)
 
 static void animate(struct k_work *work) {

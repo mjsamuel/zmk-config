@@ -44,6 +44,8 @@ struct blob_motion {
     uint32_t glide_ms, link_ms, rest_ms;
     int32_t from_x[BLOB_MAX_BALLS], from_y[BLOB_MAX_BALLS];
     int32_t apart_from, rest_from; /* How far along the balls were then, in 1/256. */
+    bool ripples;                  /* Whether they last came apart to pair, which shows ripples. */
+    int32_t ripples_from;          /* As above, from coming apart as usual to ripples. */
 };
 
 /* Modifiers, as bits of blob_view.modifiers. */
@@ -94,7 +96,7 @@ void blob_set_resting(struct blob_view *view, bool resting);
 
 enum blob_pace {
     BLOB_PACE_SLOW,  /* Only drifting. */
-    BLOB_PACE_BRISK, /* Settling after a key. */
+    BLOB_PACE_BRISK, /* Settling after a key, or sending out ripples. */
     BLOB_PACE_FAST,  /* On the way somewhere else. */
 };
 
