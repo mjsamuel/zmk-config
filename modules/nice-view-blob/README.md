@@ -8,7 +8,8 @@ connection in one thin row.
 | Battery      | Icon. A number takes its place at 20% or less.             | The same, for its own battery    |
 | Plugged in   | A bolt in the battery, in place of its level               | The same, for its own cable      |
 | Connection   | Five profile dots, big for the active one. None on USB.    | One dot for the link to the left |
-| Disconnected | The dot goes hollow and the blobs come apart. They pulse while waiting to pair, and snap together once connected. | They come apart when the left half is out of reach |
+| Disconnected | The dot goes hollow and the blobs come apart. They snap together once connected. | They come apart when the left half is out of reach |
+| Pairing      | Ripples spread from a dot while a profile waits for its first device. They stand still when idle | The same ripples, if the halves are kept in step |
 | Typing       | Off by default. Can nudge the blobs on each of its own keys | The same                         |
 | Layer        | Its name, and its own arrangement of blobs                 | None                             |
 | Modifiers    | An icon for each one held                                  | None                             |
