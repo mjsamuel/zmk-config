@@ -56,7 +56,6 @@ static struct blob_view view = {
                                                                     : BLOB_SYMMETRY_NONE,
     .link = BLOB_LINK_LOST,
     .status_link = BLOB_LINK_LOST,
-    .motion.apart_from = 256,
     .battery_size = IS_ENABLED(CONFIG_NICE_VIEW_BLOB_BATTERY_SIZE),
     .kick_percent = IS_ENABLED(CONFIG_NICE_VIEW_BLOB_TYPING_STRONG)   ? 100
                     : IS_ENABLED(CONFIG_NICE_VIEW_BLOB_TYPING_GENTLE) ? 36

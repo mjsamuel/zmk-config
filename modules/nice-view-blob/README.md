@@ -8,7 +8,7 @@ connection in one thin row.
 | Battery      | Icon. A number takes its place at 20% or less.             | The same, for its own battery    |
 | Plugged in   | A bolt in the battery, in place of its level               | The same, for its own cable      |
 | Connection   | Five profile dots, big for the active one. None on USB.    | One dot for the link to the left |
-| Disconnected | The dot goes hollow and the blobs come apart. They snap together once connected. | They come apart when the left half is out of reach |
+| Disconnected | The dot goes hollow, and so do the blobs. They fill in once connected. When idle, a ring stays instead of a dot | The same when the left half is out of reach |
 | Pairing      | Ripples spread from a dot while a profile waits for its first device. They stand still when idle | The same ripples, if the halves are kept in step |
 | Typing       | Off by default. Can nudge the blobs on each of its own keys | The same                         |
 | Layer        | Its name, and its own arrangement of blobs                 | None                             |
@@ -24,7 +24,7 @@ own keys, so it can rest while you type on the left, unless the halves are kept 
 ## Keeping the halves in step
 
 With `CONFIG_NICE_VIEW_BLOB_SYNC=y` the right half shows the same blobs as the left: the same drift,
-layer arrangement, size, coming apart and resting. The top row still shows each half's own battery
+layer arrangement, size, hollowing out and resting. The top row still shows each half's own battery
 and connection.
 
 - The left half sends its state when something changes, and every 30 seconds while the blobs move,
@@ -72,7 +72,7 @@ The blobs are drawn straight to the panel, past LVGL:
 | `CONFIG_NICE_VIEW_BLOB_SYMMETRY_FOUR_WAY` | bool | y       | Mirrors the blobs left to right and top to bottom. Set only one of the two symmetries.                     |
 | `CONFIG_NICE_VIEW_BLOB_SYMMETRY_NONE`     | bool | n       | Lets the blobs drift freely.                                                                               |
 | `CONFIG_NICE_VIEW_BLOB_STYLE_SOLID`       | bool | y       | Solid blobs. Set only one of the three styles.                                                             |
-| `CONFIG_NICE_VIEW_BLOB_STYLE_OUTLINE`     | bool | n       | Outlines only.                                                                                             |
+| `CONFIG_NICE_VIEW_BLOB_STYLE_OUTLINE`     | bool | n       | Outlines only. Only the top row then shows a lost connection.                                              |
 | `CONFIG_NICE_VIEW_BLOB_STYLE_HALO`        | bool | n       | Solid blobs with a dithered halo.                                                                          |
 | `CONFIG_NICE_VIEW_BLOB_TYPING_GENTLE`     | bool | n       | Each key nudges the blobs. Set only one of the three.                                                      |
 | `CONFIG_NICE_VIEW_BLOB_TYPING_STRONG`     | bool | n       | Each key knocks the blobs apart.                                                                           |

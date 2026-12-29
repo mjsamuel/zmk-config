@@ -26,7 +26,7 @@ enum blob_symmetry {
 
 enum blob_link {
     BLOB_LINK_CONNECTED,
-    BLOB_LINK_LOST,
+    BLOB_LINK_LOST,    /* Looking for a paired device, or for the other half. */
     BLOB_LINK_PAIRING, /* The active profile has no host yet. Central half only. */
     BLOB_LINK_USB,     /* Central half only. */
 };
@@ -43,9 +43,7 @@ struct blob_motion {
     uint32_t kick_ms[BLOB_MAX_BALLS];
     uint32_t glide_ms, link_ms, rest_ms;
     int32_t from_x[BLOB_MAX_BALLS], from_y[BLOB_MAX_BALLS];
-    int32_t apart_from, rest_from; /* How far along the balls were then, in 1/256. */
-    bool ripples;                  /* Whether they last came apart to pair, which shows ripples. */
-    int32_t ripples_from;          /* As above, from coming apart as usual to ripples. */
+    int32_t ripples_from, hollow_from, rest_from; /* How far along they were then, in 1/256. */
 };
 
 /* Modifiers, as bits of blob_view.modifiers. */
@@ -81,7 +79,7 @@ void blob_kick(struct blob_view *view);
 /* Has the blobs glide over to another arrangement. */
 void blob_set_seed(struct blob_view *view, uint32_t seed);
 
-/* Has the blobs come apart or snap together. */
+/* Has the blobs hollow out, turn into ripples, or go back to normal. */
 void blob_set_link(struct blob_view *view, enum blob_link link);
 
 /* Sets how full a battery the blobs show. */
