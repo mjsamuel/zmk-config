@@ -27,8 +27,8 @@
     flavor = "balanced"; \
     hold-trigger-on-release; \
     quick-tap-ms = <QUICK_TAP_MS>; \
-    tapping-term-ms = <280>; \
-    require-prior-idle-ms = <150>; \
+    tapping-term-ms = <400>; \
+    require-prior-idle-ms = <200>; \
     bindings = <&kp>, <&kp>;
 
 #define COMBO_PROPS \
@@ -44,8 +44,8 @@
     combos {
         compatible = "zmk,combos";
 
-        combo_alt_tab {
-            bindings = <&kp LA(TAB)>;
+        combo_cmd_tab {
+            bindings = <&kp LG(TAB)>;
             key-positions = <12 13>;
             COMBO_PROPS
         };
