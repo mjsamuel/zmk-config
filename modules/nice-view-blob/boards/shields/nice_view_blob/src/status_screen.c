@@ -158,6 +158,7 @@ static void draw(bool everything) {
 
 static bool moving;
 static uint32_t melt_left_ms; /* When idle, until the blobs stand still. */
+static bool active; /* Whether the blobs should be moving, or else be on their way to rest. */
 
 static void animate(struct k_work *work);
 static K_WORK_DELAYABLE_DEFINE(animate_work, animate);
@@ -192,7 +193,7 @@ static void animate(struct k_work *work) {
     count_silence(step);
 #endif
 
-    if (view.resting) {
+    if (view.resting || (view.asleep && !active)) {
         if (melt_left_ms > step) {
             melt_left_ms -= step;
         } else {
@@ -239,21 +240,72 @@ static void refresh(void) { k_work_submit_to_queue(zmk_display_work_q(), &status
 
 #if CONFIG_NICE_VIEW_BLOB_FPS > 0
 
-static bool active; /* Whether the blobs should be moving, or else be on their way to rest. */
+static void start_moving(void) {
+    if (!moving) {
+        moving = true;
+        k_work_schedule_for_queue(zmk_display_work_q(), &animate_work, K_MSEC(FRAME_MS));
+    }
+}
 
 static void set_active(bool now_active) {
     active = now_active;
     if (IS_ENABLED(CONFIG_NICE_VIEW_BLOB_IDLE_DOT)) {
         blob_set_resting(&view, !active);
-        melt_left_ms = BLOB_MELT_MS;
+        /* Don't cut vanishing short, which takes longer. */
+        melt_left_ms = view.asleep ? MAX(melt_left_ms, BLOB_MELT_MS) : BLOB_MELT_MS;
     }
-    if (active && !moving) {
-        moving = true;
-        k_work_schedule_for_queue(zmk_display_work_q(), &animate_work, K_MSEC(FRAME_MS));
-    } else if (!active && moving && !view.resting) {
+    if (active) {
+        start_moving();
+    } else if (moving && !view.resting && !view.asleep) {
         stop_moving();
     }
 }
+
+#endif
+
+/**
+ * Falling asleep
+ *
+ * ZMK cuts the panel's power as soon as it says that it goes to sleep, so the blobs have to be gone
+ * by then. Each half sleeps some time after its own last key, even while it follows the other.
+ **/
+
+#define SLEEP_LEAD_MS (BLOB_SLEEP_MS + 1000) /* ZMK checks once a second. */
+
+#if IS_ENABLED(CONFIG_NICE_VIEW_BLOB_SLEEP) &&                                                     \
+    CONFIG_ZMK_IDLE_SLEEP_TIMEOUT > CONFIG_ZMK_IDLE_TIMEOUT + SLEEP_LEAD_MS
+
+static void fall_asleep(struct k_work *work) {
+    if (view.powered) {
+        return; /* ZMK stays awake on USB power. */
+    }
+    blob_set_asleep(&view, true);
+    melt_left_ms = BLOB_SLEEP_MS;
+    start_moving();
+}
+
+static K_WORK_DELAYABLE_DEFINE(sleep_work, fall_asleep);
+
+/* From when this half goes idle. */
+static void expect_sleep(void) {
+    k_work_schedule_for_queue(
+        zmk_display_work_q(), &sleep_work,
+        K_MSEC(CONFIG_ZMK_IDLE_SLEEP_TIMEOUT - CONFIG_ZMK_IDLE_TIMEOUT - SLEEP_LEAD_MS));
+}
+
+static void wake_up(void) {
+    k_work_cancel_delayable(&sleep_work);
+    if (view.asleep) {
+        blob_set_asleep(&view, false);
+        melt_left_ms = BLOB_MELT_MS;
+        start_moving();
+    }
+}
+
+#else
+
+static inline void expect_sleep(void) {}
+static inline void wake_up(void) {}
 
 #endif
 
@@ -267,6 +319,25 @@ static void set_active(bool now_active) {
  * The peripheral only listens every so often to save power, 232 ms apart with ZMK's defaults. That
  * is how late a message can be, and nothing tells how late it was.
  **/
+
+#if SYNC || IS_CENTRAL
+
+#define NO_PROFILE 127
+
+static uint8_t last_profile = NO_PROFILE; /* As the central half knows it. */
+
+/* Stirs the blobs when another device is chosen, but not when first hearing which one is. */
+static void use_profile(uint8_t profile) {
+#if CONFIG_NICE_VIEW_BLOB_FPS > 0
+    if (IS_ENABLED(CONFIG_NICE_VIEW_BLOB_SWIRL) && active && last_profile != NO_PROFILE &&
+        profile != NO_PROFILE && profile != last_profile) {
+        blob_swirl(&view);
+    }
+#endif
+    last_profile = profile;
+}
+
+#endif
 
 #if SYNC && IS_CENTRAL
 
@@ -291,6 +362,7 @@ static struct blob_sync_message sync_message(void) {
         .battery = view.battery,
         .link = view.link == BLOB_LINK_USB ? BLOB_LINK_CONNECTED : view.link,
         .active = active,
+        .profile = last_profile,
     };
 }
 
@@ -316,7 +388,7 @@ static void share(void) {
     const struct blob_sync_message now = sync_message();
 
     if (now.seed != sent.seed || now.battery != sent.battery || now.link != sent.link ||
-        now.active != sent.active) {
+        now.active != sent.active || now.profile != sent.profile) {
         send_sync_soon();
     }
 }
@@ -354,6 +426,7 @@ static void stop_following(void) {
         return;
     }
     following = false;
+    last_profile = NO_PROFILE; /* It may change unheard. */
     blob_set_link(&view, view.status_link);
     blob_set_battery(&view, view.status_battery);
     blob_set_seed(&view, 0);
@@ -388,6 +461,7 @@ static void follow(struct k_work *work) {
     if (message.active != active) {
         set_active(message.active);
     }
+    use_profile(message.profile);
     if (!moving) {
         refresh();
     }
@@ -427,6 +501,11 @@ static void activity_update_cb(struct activity_state state) {
 #if SYNC && !IS_CENTRAL
     own_active = state.active;
 #endif
+    if (state.active) {
+        wake_up();
+    } else {
+        expect_sleep();
+    }
     /* Its own keys wake a half at once, but the other half's keys can keep it from resting. */
     if (state.active || !following) {
         set_active(state.active);
@@ -489,6 +568,11 @@ static struct battery_state battery_get_state(const zmk_event_t *eh) {
 static void battery_update_cb(struct battery_state state) {
     view.status_battery = state.level;
     view.powered = state.powered;
+#if CONFIG_NICE_VIEW_BLOB_FPS > 0
+    if (view.asleep && view.powered) {
+        wake_up(); /* Plugged in just in time to stay awake. */
+    }
+#endif
     if (!following) {
         blob_set_battery(&view, state.level);
     }
@@ -537,6 +621,11 @@ static struct link_state link_get_state(const zmk_event_t *eh) {
 static void link_update_cb(struct link_state state) {
     view.status_link = state.link;
     view.profile = state.profile;
+#if IS_CENTRAL
+    if (state.link != BLOB_LINK_USB) {
+        use_profile(state.profile);
+    }
+#endif
     if (state.link != BLOB_LINK_CONNECTED) {
         stop_following();
     }
@@ -643,6 +732,11 @@ lv_obj_t *zmk_display_status_screen() {
     /* Stays empty: ZMK needs a screen to load, and the blobs are drawn past it. */
     lv_obj_t *screen = lv_obj_create(NULL);
 
+#if CONFIG_NICE_VIEW_BLOB_FPS > 0
+    if (IS_ENABLED(CONFIG_NICE_VIEW_BLOB_DROP)) {
+        blob_drop(&view);
+    }
+#endif
     blob_battery_init();
     blob_link_init();
 #if IS_CENTRAL

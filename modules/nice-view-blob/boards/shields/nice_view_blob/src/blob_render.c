@@ -118,6 +118,14 @@ static int32_t drift(uint32_t time_ms, uint32_t period, uint32_t fast_percent, u
 #define PART_MS 800 /* No shorter than JOIN_MS, by when the ripples are gone. */
 #define BURST_MS 600
 #define DOT_RADIUS (15 * 256)
+#define SWIRL_MS 1400
+
+/* The drops fall in, splash out to the sides, and split into the blobs. */
+#define FALL_MS 620
+#define SPLASH_MS 420
+#define SPLIT_MS 900
+#define DROP_RADIUS (9 * 256)
+#define SPLASH_RADIUS (6 * 256)
 
 /*
  * While waiting to pair, rings spread from a dot in the middle. A new one leaves it every
@@ -134,6 +142,10 @@ static const int32_t resting_ripples[RIPPLE_COUNT] = {19 * 256, 30 * 256, 96 * 2
 
 /* Turns an even share into one that starts and ends slowly. */
 static int32_t smooth(int32_t share) { return share * share * (768 - 2 * share) / 65536; }
+
+static int32_t mix(int32_t from, int32_t to, int32_t share) {
+    return from + (to - from) * share / 256;
+}
 
 static int32_t share_of(uint32_t elapsed, uint32_t duration) {
     return elapsed >= duration ? 256 : elapsed * 256 / duration;
@@ -194,6 +206,26 @@ static int32_t rest_share(const struct blob_view *view, uint32_t time_ms) {
            (target - m->rest_from) * smooth(share_of(time_ms - m->rest_ms, duration)) / 256;
 }
 
+/* How far the blobs have shrunk away. */
+static int32_t sleep_share(const struct blob_view *view, uint32_t time_ms) {
+    const struct blob_motion *m = &view->motion;
+    const int32_t target = view->asleep ? 256 : 0;
+
+    if (!m->sleep_moving) {
+        return target;
+    }
+    const uint32_t duration = view->asleep ? BLOB_SLEEP_MS : BURST_MS;
+    return mix(m->sleep_from, target, smooth(share_of(time_ms - m->sleep_ms, duration)));
+}
+
+static bool is_swirling(const struct blob_view *view, uint32_t time_ms) {
+    return view->motion.swirling && time_ms - view->motion.swirl_ms < SWIRL_MS;
+}
+
+static bool is_dropping(const struct blob_view *view, uint32_t time_ms) {
+    return view->motion.dropping && time_ms - view->motion.drop_ms < FALL_MS + SPLASH_MS + SPLIT_MS;
+}
+
 /* A ball relative to the middle of the blobs, in 1/256 pixel. */
 struct spot {
     int32_t x, y, radius;
@@ -248,8 +280,81 @@ static int32_t pushed(int32_t value, int32_t by, int32_t limit) {
     return MAX_OF(value, MIN_OF(value + by, limit));
 }
 
+static int32_t clamped(int32_t value, int32_t limit) {
+    return MAX_OF(MIN_OF(value, limit), -limit);
+}
+
+/*
+ * Takes a ball around the middle, along an ellipse as wide and tall as the screen allows. With
+ * four-way symmetry half a turn brings it home, and it folds over at the mirror lines on the way.
+ */
+static struct spot swirled(const struct blob_view *view, const struct ball *b, struct spot spot,
+                           uint32_t time_ms) {
+    const bool four_way = view->symmetry == BLOB_SYMMETRY_FOUR_WAY;
+    const int32_t done = smooth(share_of(time_ms - view->motion.swirl_ms, SWIRL_MS));
+    const uint16_t angle = done * (four_way ? 128 : 256);
+    const int32_t across = sine(angle);
+    const int32_t along = sine(angle + 0x4000);
+    const int32_t wide = 33 * 256 - spot.radius;
+    const int32_t tall = HALF_HEIGHT - spot.radius;
+    const int32_t x = spot.x * 1024 / wide;
+    const int32_t y = spot.y * 1024 / tall;
+
+    /* A ball without reflections across has to stay on the mirror line. */
+    spot.x = b->reach_x ? clamped((x * along - y * across) / 32768, 1024) * wide / 1024 : 0;
+    spot.y = clamped((x * across + y * along) / 32768, 1024) * tall / 1024;
+    if (four_way) {
+        spot.x = spot.x < 0 ? -spot.x : spot.x;
+        spot.y = spot.y < 0 ? -spot.y : spot.y;
+    }
+    return spot;
+}
+
+/* Where a ball is while drops become the blobs. The given spot is where it ends up. */
+static struct spot dropped(const struct blob_view *view, const struct ball *b, size_t i,
+                           struct spot spot, uint32_t time_ms) {
+    const bool four_way = view->symmetry == BLOB_SYMMETRY_FOUR_WAY;
+    const uint32_t elapsed = time_ms - view->motion.drop_ms;
+
+    if (elapsed < FALL_MS) {
+        /* Faster and faster. Reflections make it one from either end. */
+        const bool falls = i == (four_way ? COUNT(four_way_balls) - 1 : 0);
+        const int32_t fallen = share_of(elapsed, FALL_MS);
+        return (struct spot){
+            .x = 0,
+            .y = (HALF_HEIGHT + 2 * DROP_RADIUS) / 256 * (256 - fallen * fallen / 256) *
+                 (four_way ? 1 : -1),
+            .radius = falls ? DROP_RADIUS : 0,
+        };
+    }
+    const bool splashes = four_way ? i == 2 : i == 1 || i == 2;
+    if (elapsed < FALL_MS + SPLASH_MS) {
+        /* Out to the sides and back, while the middle grows into one big drop. */
+        const int32_t share = share_of(elapsed - FALL_MS, SPLASH_MS);
+        const int32_t out = sine(share * 128) / 128;
+        struct spot splash = {0};
+        if (is_dot(view, b, i)) {
+            splash.radius = mix(12 * 256, DOT_RADIUS, share) - out * 3;
+        } else if (splashes) {
+            splash.x = out * (i == 1 ? -19 : 19);
+            splash.radius = SPLASH_RADIUS;
+        }
+        return splash;
+    }
+    /* 1 - 2.4 (1 - u)^3 + 1.4 (1 - u)^2, which goes a little past 1 and comes back to it. */
+    const int32_t share = share_of(elapsed - FALL_MS - SPLASH_MS, SPLIT_MS);
+    const int32_t left = 256 - share;
+    const int32_t square = left * left / 256;
+    const int32_t out = 256 - (square * left / 256 * 24 - square * 14) / 10;
+    return (struct spot){
+        .x = clamped(spot.x * out / 256, 33 * 256 - spot.radius),
+        .y = clamped(spot.y * out / 256, HALF_HEIGHT - spot.radius),
+        .radius = mix(splashes ? SPLASH_RADIUS : DOT_RADIUS, spot.radius, MIN_OF(share * 3, 256)),
+    };
+}
+
 static struct spot ball_spot(const struct blob_view *view, const struct ball *b, size_t i,
-                             int32_t ripples, int32_t rest, uint32_t time_ms) {
+                             int32_t ripples, int32_t rest, int32_t asleep, uint32_t time_ms) {
     struct spot spot = drifted(view, b, i, time_ms);
 
     if (ripples) {
@@ -276,12 +381,25 @@ static struct spot ball_spot(const struct blob_view *view, const struct ball *b,
         }
     }
 
+    if (is_swirling(view, time_ms)) {
+        spot = swirled(view, b, spot, time_ms);
+    }
+    if (is_dropping(view, time_ms)) {
+        spot = dropped(view, b, i, spot, time_ms);
+    }
+
     if (rest) {
         /* One ball grows into the dot, and the others vanish into it. */
         spot.x = spot.x * (256 - rest) / 256;
         spot.y = spot.y * (256 - rest) / 256;
         spot.radius += is_dot(view, b, i) ? (DOT_RADIUS - spot.radius) * rest / 256
                                           : -(spot.radius * (rest * rest / 256) / 256);
+    }
+
+    if (asleep) {
+        spot.x = spot.x * (256 - asleep) / 256;
+        spot.y = spot.y * (256 - asleep) / 256;
+        spot.radius = spot.radius * (256 - asleep) / 256;
     }
 
     if (view->battery_size && view->battery) {
@@ -320,13 +438,14 @@ static size_t place_balls(const struct blob_view *view, uint32_t time_ms,
     const int32_t ripples = ripple_share(view, time_ms);
     /* Ripples stay up while resting. */
     const int32_t rest = rest_share(view, time_ms) * (256 - MAX_OF(ripples, 0)) / 256;
+    const int32_t asleep = sleep_share(view, time_ms);
     size_t ball_count;
     const struct ball *balls = balls_of(view, &ball_count);
     size_t count = 0;
 
     for (size_t i = 0; i < ball_count; i++) {
         const struct ball *b = &balls[i];
-        const struct spot spot = ball_spot(view, b, i, ripples, rest, time_ms);
+        const struct spot spot = ball_spot(view, b, i, ripples, rest, asleep, time_ms);
         if (spot.radius < SMALLEST_RADIUS) {
             continue;
         }
@@ -432,6 +551,9 @@ void blob_set_time(struct blob_view *view, uint32_t time_ms) {
     m->glide_ms += by;
     m->link_ms += by;
     m->rest_ms += by;
+    m->sleep_ms += by;
+    m->swirl_ms += by;
+    m->drop_ms += by;
     view->time_ms = time_ms;
     view->version++;
 }
@@ -445,6 +567,9 @@ void blob_set_link(struct blob_view *view, enum blob_link link) {
     m->ripples_from = ripple_share(view, view->time_ms);
     m->hollow_from = hollow_share(view, view->time_ms);
     m->link_moving = true;
+    if (link == BLOB_LINK_PAIRING) {
+        m->dropping = false; /* Rings and drops would run through each other. */
+    }
     m->link_ms = view->time_ms;
     view->link = link;
     view->version++;
@@ -463,6 +588,35 @@ void blob_set_resting(struct blob_view *view, bool resting) {
     view->version++;
 }
 
+void blob_set_asleep(struct blob_view *view, bool asleep) {
+    struct blob_motion *m = &view->motion;
+
+    if (asleep == view->asleep) {
+        return;
+    }
+    m->sleep_from = sleep_share(view, view->time_ms);
+    m->sleep_moving = true;
+    m->sleep_ms = view->time_ms;
+    view->asleep = asleep;
+    view->version++;
+}
+
+void blob_swirl(struct blob_view *view) {
+    /* Starting over halfway would make the blobs jump, so another one just carries on. */
+    if (is_swirling(view, view->time_ms) || is_dropping(view, view->time_ms)) {
+        return;
+    }
+    view->motion.swirling = true;
+    view->motion.swirl_ms = view->time_ms;
+    view->version++;
+}
+
+void blob_drop(struct blob_view *view) {
+    view->motion.dropping = true;
+    view->motion.drop_ms = view->time_ms;
+    view->version++;
+}
+
 enum blob_pace blob_pace(const struct blob_view *view) {
     const struct blob_motion *m = &view->motion;
     const uint32_t now = view->time_ms;
@@ -472,7 +626,9 @@ enum blob_pace blob_pace(const struct blob_view *view) {
          now - m->link_ms <= (view->link == BLOB_LINK_CONNECTED || view->link == BLOB_LINK_USB
                                   ? JOIN_MS
                                   : PART_MS)) ||
-        (m->rest_moving && now - m->rest_ms <= (view->resting ? BLOB_MELT_MS : BURST_MS))) {
+        (m->rest_moving && now - m->rest_ms <= (view->resting ? BLOB_MELT_MS : BURST_MS)) ||
+        (m->sleep_moving && now - m->sleep_ms <= (view->asleep ? BLOB_SLEEP_MS : BURST_MS)) ||
+        is_swirling(view, now) || is_dropping(view, now)) {
         return BLOB_PACE_FAST;
     }
     for (size_t i = 0; i < BLOB_MAX_BALLS; i++) {
@@ -489,11 +645,15 @@ enum blob_pace blob_pace(const struct blob_view *view) {
 void blob_settle(struct blob_view *view) {
     struct blob_motion *m = &view->motion;
 
-    if (m->kicked || m->gliding || m->link_moving || m->rest_moving) {
+    if (m->kicked || m->gliding || m->link_moving || m->rest_moving || m->sleep_moving ||
+        m->swirling || m->dropping) {
         m->kicked = 0;
         m->gliding = false;
         m->link_moving = false;
         m->rest_moving = false;
+        m->sleep_moving = false;
+        m->swirling = false;
+        m->dropping = false;
         view->version++;
     }
 }
@@ -809,7 +969,13 @@ bool blob_advance(const struct blob_view *view, uint32_t step_ms, struct blob_fi
     const bool follows = film->ready && film->version == view->version &&
                          film->step_ms == step_ms &&
                          film->time_ms + (film->at + 1) * step_ms == view->time_ms;
-    if (follows) {
+    /*
+     * A ball that crosses a column within one stretch leaves both of its ends the same, so no
+     * stretch may hold or start with a frame of these.
+     */
+    const uint32_t before = view->time_ms - step_ms;
+    const bool too_fast = is_swirling(view, before) || is_dropping(view, before);
+    if (follows && !too_fast) {
         if (film->at == BLOB_AHEAD) {
             film->time_ms += BLOB_AHEAD * step_ms;
             film->at = 0;

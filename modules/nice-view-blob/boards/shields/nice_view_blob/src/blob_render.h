@@ -37,13 +37,15 @@ enum blob_link {
 struct blob_motion {
     uint8_t kicked; /* Bit i: ball i was knocked at kick_ms[i]. */
     uint8_t next_kick;
-    bool gliding;     /* From another seed's positions. */
-    bool link_moving; /* Since the link changed. */
-    bool rest_moving; /* Since the blobs were told to converge, or to come back. */
+    bool gliding;      /* From another seed's positions. */
+    bool link_moving;  /* Since the link changed. */
+    bool rest_moving;  /* Since the blobs were told to converge, or to come back. */
+    bool sleep_moving; /* Since they were told to vanish, or to come back. */
+    bool swirling, dropping;
     uint32_t kick_ms[BLOB_MAX_BALLS];
-    uint32_t glide_ms, link_ms, rest_ms;
+    uint32_t glide_ms, link_ms, rest_ms, sleep_ms, swirl_ms, drop_ms;
     int32_t from_x[BLOB_MAX_BALLS], from_y[BLOB_MAX_BALLS];
-    int32_t ripples_from, hollow_from, rest_from; /* How far along they were then, in 1/256. */
+    int32_t ripples_from, hollow_from, rest_from, sleep_from; /* How far along then, in 1/256. */
 };
 
 /* Modifiers, as bits of blob_view.modifiers. */
@@ -69,6 +71,7 @@ struct blob_view {
     uint32_t time_ms;           /* Position along the blobs' paths. Jump with blob_set_time(). */
     uint32_t seed;              /* Picks an arrangement. Change with blob_set_seed(). */
     bool resting;               /* Converged into one dot. Change with blob_set_resting(). */
+    bool asleep;                /* Shrunk to nothing. Change with blob_set_asleep(). */
     struct blob_motion motion;
     uint32_t version; /* Goes up when frames worked out ahead no longer hold. */
 };
@@ -91,6 +94,16 @@ void blob_set_time(struct blob_view *view, uint32_t time_ms);
 /* Has the blobs converge into one dot, which takes BLOB_MELT_MS, or burst apart again. */
 #define BLOB_MELT_MS 1300
 void blob_set_resting(struct blob_view *view, bool resting);
+
+/* Has the blobs shrink to a point and vanish, which takes BLOB_SLEEP_MS, or burst out again. */
+#define BLOB_SLEEP_MS 2600
+void blob_set_asleep(struct blob_view *view, bool asleep);
+
+/* Stirs the blobs around the middle, back to where they were. */
+void blob_swirl(struct blob_view *view);
+
+/* Has drops fall in, splash and split into the blobs. */
+void blob_drop(struct blob_view *view);
 
 enum blob_pace {
     BLOB_PACE_SLOW,  /* Only drifting. */

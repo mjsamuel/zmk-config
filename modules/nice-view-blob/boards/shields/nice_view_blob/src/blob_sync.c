@@ -27,7 +27,7 @@ void blob_sync_send(const struct blob_sync_message *message) {
         .behavior_dev = BEHAVIOR_NAME,
         .param1 = message->time_ms,
         .param2 = message->seed | message->battery << 8 | message->link << 16 |
-                  (uint32_t)message->active << 24,
+                  (uint32_t)message->active << 24 | (uint32_t)message->profile << 25,
     };
     const struct zmk_behavior_binding_event event = {};
 
@@ -57,7 +57,8 @@ static int receive(struct zmk_behavior_binding *binding, struct zmk_behavior_bin
         .seed = binding->param2,
         .battery = binding->param2 >> 8,
         .link = binding->param2 >> 16,
-        .active = binding->param2 >> 24,
+        .active = (binding->param2 >> 24) & 1,
+        .profile = binding->param2 >> 25,
     };
 
     blob_sync_received(&message);
