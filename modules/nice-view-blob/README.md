@@ -12,6 +12,7 @@ connection in one thin row.
 | Pairing      | Ripples spread from a dot while a profile waits for its first device. They stand still when idle | The same ripples, if the halves are kept in step |
 | Typing       | Off by default. Can nudge the blobs on each of its own keys | The same                         |
 | Layer        | Its name, and its own arrangement of blobs                 | None                             |
+| Switching device | The blobs swirl around the middle, back to where they were | The same, if the halves are kept in step |
 | Modifiers    | An icon for each one held                                  | None                             |
 
 The blobs also shrink as the battery empties, down to about half their size. Names and icons are
@@ -21,10 +22,18 @@ When ZMK goes idle, 30 seconds after the last key by default (`CONFIG_ZMK_IDLE_T
 converge into one dot and stand still. The next key bursts them apart. The right half only knows its
 own keys, so it can rest while you type on the left, unless the halves are kept in step.
 
+Just before deep sleep (`CONFIG_ZMK_SLEEP`), what is left shrinks to a point and vanishes. Each half
+does so after its own last key, as that is when it sleeps. If a half is unplugged after a long idle
+time, ZMK puts it to sleep at once, without this.
+
+At power-on, a drop from either end falls to the middle, splashes and splits into the blobs. Waking
+up from deep sleep is a restart, so it plays then too. The blobs stay hollow until connected.
+A half that starts out waiting to pair goes straight to its ripples.
+
 ## Keeping the halves in step
 
 With `CONFIG_NICE_VIEW_BLOB_SYNC=y` the right half shows the same blobs as the left: the same drift,
-layer arrangement, size, hollowing out and resting. The top row still shows each half's own battery
+layer arrangement, size, hollowing out, swirling and resting. The top row still shows each half's own battery
 and connection.
 
 - The left half sends its state when something changes, and every 30 seconds while the blobs move,
@@ -81,6 +90,9 @@ The blobs are drawn straight to the panel, past LVGL:
 | `CONFIG_NICE_VIEW_BLOB_LAYER_SEEDS`       | bool | y       | Gives each layer its own arrangement of blobs.                                                             |
 | `CONFIG_NICE_VIEW_BLOB_MODIFIERS`         | bool | y       | Shows held modifiers.                                                                                      |
 | `CONFIG_NICE_VIEW_BLOB_IDLE_DOT`          | bool | y       | Converges into one dot when idle. Otherwise the blobs freeze where they are.                               |
+| `CONFIG_NICE_VIEW_BLOB_SWIRL`             | bool | y       | Stirs the blobs when you switch Bluetooth device.                                                          |
+| `CONFIG_NICE_VIEW_BLOB_SLEEP`             | bool | y       | Shrinks the blobs away just before deep sleep. Needs `CONFIG_ZMK_SLEEP`.                                   |
+| `CONFIG_NICE_VIEW_BLOB_DROP`              | bool | y       | Has drops fall in and split into the blobs at power-on.                                                    |
 | `CONFIG_NICE_VIEW_BLOB_SYNC`              | bool | n       | Keeps the blobs on both halves in step. Set it for both.                                                   |
 | `CONFIG_NICE_VIEW_BLOB_LIGHT`             | bool | n       | Dark blobs on a light background.                                                                          |
 

@@ -11,7 +11,8 @@ struct blob_sync_message {
     uint8_t seed;
     uint8_t battery;
     uint8_t link;
-    bool active; /* Moving, rather than at rest or on the way there. */
+    uint8_t profile; /* The last Bluetooth profile in use. Up to 127. */
+    bool active;     /* Moving, rather than at rest or on the way there. */
 };
 
 /* Central half: sends a message to every connected peripheral. It is lost if there are none. */

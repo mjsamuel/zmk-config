@@ -97,6 +97,21 @@ config NICE_VIEW_BLOB_MODIFIERS
     bool "Show held modifiers"
     default y
 
+config NICE_VIEW_BLOB_SWIRL
+    bool "Stir the blobs when switching Bluetooth device"
+    default y
+
+config NICE_VIEW_BLOB_SLEEP
+    bool "Shrink the blobs away just before deep sleep"
+    depends on ZMK_SLEEP && NICE_VIEW_BLOB_FPS > 0
+    default y
+
+config NICE_VIEW_BLOB_DROP
+    bool "Have drops fall in and split into the blobs at power-on"
+    default y
+    help
+      Waking up from deep sleep is a restart, so it plays then too.
+
 config NICE_VIEW_BLOB_SYNC
     bool "Keep the blobs on both halves in step"
     depends on ZMK_SPLIT_BLE && NICE_VIEW_BLOB_FPS > 0
